@@ -2,6 +2,7 @@
 import base64
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -190,6 +191,81 @@ def serialized_manifest(data):
     return result
 
 
+def private_file(path):
+    data = path.read_bytes()
+    if path.suffix.lower() in {".mp4", ".png", ".jpg"}:
+        # Compressed bytes routinely match short home-path prefixes by chance.
+        return any(PRIVATE.search(run.group()) for run in re.finditer(rb"[ -~]{6,}", data))
+    return bool(PRIVATE.search(data))
+
+
+def check_video(path):
+    require(path.is_file() and not path.is_symlink(), "missing demo.mp4")
+    require(0 < path.stat().st_size <= 10 * 1024**2, "demo.mp4 must be nonempty and at most 10 MiB")
+    data = path.read_bytes()
+    size = int.from_bytes(data[:4], "big")
+    require(data[4:8] == b"ftyp" and 16 <= size <= len(data) and size % 4 == 0
+            and data[8:12] in (b"isom", b"iso2", b"mp41", b"mp42", b"avc1"),
+            "demo.mp4 needs a valid MP4 ftyp header")
+    try:
+        probe = subprocess.run([
+            "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
+            "-count_frames", "-show_entries",
+            "stream=codec_type,codec_name,nb_read_frames:stream_tags:format_tags:chapter=id",
+            "-of", "json", str(path),
+        ], capture_output=True, timeout=30)
+    except FileNotFoundError as error:
+        raise ValueError("install FFmpeg for ffprobe") from error
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("demo.mp4 decoding timed out") from error
+    require(probe.returncode == 0 and not probe.stderr, "demo.mp4 failed to decode")
+    info = json.loads(probe.stdout)
+    streams = info.get("streams", [])
+    video = [s for s in streams if s.get("codec_type") == "video"]
+    require(len(video) == 1 and video[0].get("codec_name") == "h264"
+            and int(video[0].get("nb_read_frames", 0)) > 0, "demo.mp4 needs one H.264 video")
+    # MP4 muxers write structural brands and default track descriptors even
+    # when all source metadata is stripped.
+    tags = info["format"].get("tags", {})
+    require(not info.get("chapters") and tags.keys() <= {"major_brand", "minor_version", "compatible_brands"},
+            "strip demo.mp4 chapters and container metadata")
+    for stream in streams:
+        tags = stream.get("tags", {})
+        require(stream["codec_type"] in ("video", "audio")
+                and tags.keys() <= {"handler_name", "language", "vendor_id"}
+                and tags.get("vendor_id", "[0][0][0][0]") == "[0][0][0][0]"
+                and tags.get("handler_name") in (None, "VideoHandler", "SoundHandler")
+                and tags.get("language", "und") == "und", "strip demo.mp4 track metadata")
+
+
+def check_demo(folder):
+    readme = folder / "README.md"
+    require(readme.is_file(), "missing README.md")
+    text = readme.read_text(encoding="utf8")
+    require(not re.search(r"<video\b|!\[[^\]]*\]\(\s*<?(?:\./)?demo\.mp4\b", text, re.I),
+            "use a link to demo.mp4 instead of a video tag or MP4 image")
+    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+    require(len(lines) >= 2 and re.fullmatch(r"# \S.*", lines[0]), "start README.md with # Title")
+    poster = re.fullmatch(r"\[!\[([^\[\]]*)\]\(\./([\w.-]+\.png)\)\]\(\./demo\.mp4\)", lines[1])
+    if poster:
+        alt, name = poster.groups()
+        require(alt.strip() and alt.strip().lower() not in {"demo", "poster", "video"},
+                "describe the demo in the poster alt text")
+        path = folder / name
+        require(name.lower() != "icon.png" and path.is_file() and not path.is_symlink(),
+                "supply a separate PNG demo poster")
+        with Image.open(path) as image:
+            require(image.format == "PNG", "invalid PNG poster")
+            image.load()
+            require(not image.text and image.info.keys() <= {"srgb", "gamma", "dpi", "transparency", "aspect"},
+                    "strip poster metadata")
+    caption = 2 if poster else 1
+    require(len(lines) > caption and lines[caption] in (
+        "[Watch the demo (mp4)](./demo.mp4)", "▶ [Watch the demo (mp4)](./demo.mp4)"),
+        "link to ./demo.mp4 immediately below the title and optional poster")
+    check_video(folder / "demo.mp4")
+
+
 def package(folder):
     data = json.loads((folder / "manifest.json").read_bytes().decode("utf8"))
     key = manifest(data)
@@ -226,6 +302,17 @@ NOREPLY = re.compile(
     rb"|noreply@github\.com)(?![\w.-])", re.I)
 
 
+def synthetic_merge():
+    # A PR checkout includes GitHub's temporary merge. Only that exact
+    # two-parent HEAD can be exempt. Keep both parents in the log walk.
+    if re.fullmatch(r"refs/pull/[0-9]+/merge", os.getenv("GITHUB_REF", "")):
+        row = subprocess.check_output(
+            ["git", "--no-replace-objects", "rev-list", "-1", "--parents", "HEAD"], cwd=ROOT
+        ).split()
+        if len(row) == 3 and os.getenv("GITHUB_SHA") in (None, row[0].decode()):
+            return row[0]
+
+
 def check_history():
     raw = subprocess.check_output([
         "git", "--no-replace-objects", "log", "--all", "--no-show-signature", "-z",
@@ -235,9 +322,12 @@ def check_history():
         return
     fields = raw.removesuffix(b"\0").split(b"\0")
     require(len(fields) % 6 == 0, "unexpected git log format")
+    merge = synthetic_merge()
     violations = []
     for i in range(0, len(fields), 6):
         sha, author, email, committer, address, message = fields[i:i+6]
+        if sha == merge and address == b"noreply@" + b"github.com":
+            continue
         if any(not NOREPLY.fullmatch(value) or re.search(rb"[a-fA-F0-9]{64}@", value)
                for value in (email, address)):
             violations.append(f"{sha[:12].decode()}: use GitHub noreply for author and committer")
@@ -255,7 +345,7 @@ def main():
             continue
         path = ROOT / name
         require(not path.is_symlink() and path.is_file(), f"{name}: expected regular file")
-        require(not PRIVATE.search(name.encode()) and not PRIVATE.search(path.read_bytes()),
+        require(not PRIVATE.search(name.encode()) and not private_file(path),
                 f"{name}: possible private data")
         if name.startswith("plugins/"):
             require(len(Path(name).parts) >= 3, f"{name}: expected package folder")
@@ -266,6 +356,7 @@ def main():
     for folder in sorted(folders):
         try:
             key = package(folder)
+            check_demo(folder)
             require(key not in ids, "duplicate plugin id")
             ids.add(key)
         except (OSError, ValueError) as error:

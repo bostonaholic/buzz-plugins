@@ -1,5 +1,11 @@
 # Persistent Highlights
 
+[![Persistent Highlights demo — save a linked deadline and a thread reply, then reopen both after a plugin reload.](./demo-poster.png)](./demo.mp4)
+
+[Watch the demo (mp4)](./demo.mp4)
+
+The 22-second demo runs the plugin in a simulated Buzz workspace with fictional messages.
+
 A local [Buzz Desktop 1.0.19](https://github.com/block/buzz-app/tree/v1.0.19)
 plugin. Choose this folder in Settings → Plugins → Manage plugins → Add →
 Browse. Review the code before enabling it. No build or host grants are needed.

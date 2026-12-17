@@ -21,6 +21,12 @@ jobs:
           node-version: "22"
       - run: python3 -m pip install -r requirements.txt
       - run: npm ci --ignore-scripts
+      - name: Ensure FFmpeg and ffprobe are available
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
       - name: Validate packages, files and commit metadata
         run: python3 scripts/check.py
       - run: python3 -m unittest discover -s scripts

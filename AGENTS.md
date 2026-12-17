@@ -12,7 +12,30 @@ Use your verified GitHub noreply address for both author and committer. Never
 include relay-based Co-authored-by trailers. Review the full diff, image
 metadata and commit log manually. The scanner catches common patterns only.
 
-Use Node 22+ and Python 3.11+ in a virtual environment. Before a PR run
+Every plugin must include a playable H.264 `demo.mp4` (at most 10 MiB).
+Use fictional data, strip metadata, and review the footage for private details.
+Place the watch link immediately below the plugin README title. Prefer a
+linked PNG poster with descriptive alt text above the link, as shown here.
+
+```markdown
+# Plugin name
+
+[![Select a passage and find it after reloading](./demo-poster.png)](./demo.mp4)
+
+[Watch the demo (mp4)](./demo.mp4)
+```
+
+Strip poster metadata. Never reuse the plugin icon as the poster.
+GitHub opens the video file page. Buzz 1.0.19 displays the text only.
+Avoid raw video tags and MP4 image embeds.
+
+To record Persistent Highlights from the repository root, run
+`node scripts/capture-highlights.mjs frames` with a new directory. Review
+`frames/demo.mp4` and `frames/demo-poster.png` before copying both into
+the plugin folder. The recording runs the plugin in a simulated Buzz host.
+
+Use Node 22+, FFmpeg with libx264 and ffprobe, and Python 3.11+ in a virtual
+environment. Before a PR run
 
 1. `npm ci --ignore-scripts && python3 -m pip install -r requirements.txt`
 2. `python3 scripts/check.py` (files, packages and reachable commit history)

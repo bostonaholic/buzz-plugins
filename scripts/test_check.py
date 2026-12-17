@@ -1,11 +1,15 @@
 import json
+import os
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from PIL import Image
-from check import PRIVATE, check_history, manifest, package, serialized_manifest
+from PIL.PngImagePlugin import PngInfo
+from check import (PRIVATE, check_demo, check_history, check_video, manifest, package,
+                   private_file, serialized_manifest)
 
 VALID = dict(id="bostonaholic.test", name="Test", apiVersion=1)
 JS = "export const inject=[]; export function apply(ctx) {}"
@@ -63,6 +67,88 @@ class Checks(unittest.TestCase):
             with self.subTest(host=host), self.assertRaisesRegex(ValueError, "HTTPS origin"):
                 manifest(VALID | {"host": {"networkOrigins": ["https://" + host]}})
 
+    def test_video(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / "demo.mp4"
+            with self.assertRaisesRegex(ValueError, "missing demo"):
+                check_video(path)
+            for invalid in [b"", b"not a video", b"1234ftypisom", bytes(10 * 1024**2 + 1),
+                            bytes([0, 0, 0, 16]) + b"ftypisom" + bytes(4)]:
+                path.write_bytes(invalid)
+                with self.assertRaises(ValueError):
+                    check_video(path)
+
+            def encode(codec, *extra):
+                subprocess.run([
+                    "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=s=64x64:d=0.2",
+                    "-c:v", codec, "-map_metadata", "-1", "-fflags", "+bitexact",
+                    "-flags:v", "+bitexact", "-metadata:s:v", "encoder=", *extra, path,
+                ], check=True)
+
+            encode("mpeg4")
+            with self.assertRaisesRegex(ValueError, "H.264"):
+                check_video(path)
+            encode("libx264", "-metadata", "title=unwanted")
+            with self.assertRaisesRegex(ValueError, "container metadata"):
+                check_video(path)
+            encode("libx264", "-metadata:s:v", "handler_name=unwanted")
+            with self.assertRaisesRegex(ValueError, "track metadata"):
+                check_video(path)
+            encode("libx264")
+            check_video(path)
+
+    @patch("check.check_video")
+    def test_demo_block(self, video):
+        with TemporaryDirectory() as root:
+            folder = Path(root)
+            readme = folder / "README.md"
+            poster = folder / "demo-poster.png"
+            title = "# Title\n\n"
+            link = "[Watch the demo (mp4)](./demo.mp4)"
+            preview = "[![Choose a passage](./demo-poster.png)](./demo.mp4)\n\n"
+            with self.assertRaisesRegex(ValueError, "missing README"):
+                check_demo(folder)
+            readme.write_text(title + link)
+            check_demo(folder)
+            video.assert_called_once_with(folder / "demo.mp4")
+            readme.write_text(title + preview + link)
+            with self.assertRaisesRegex(ValueError, "separate PNG"):
+                check_demo(folder)
+            image = Image.new("RGB", (32, 32))
+            image.save(poster)
+            image.save(folder / "icon.png")
+            check_demo(folder)
+            for invalid in [title + preview, link, title + "Intro\n" + link,
+                            title + "    " + link, title + link + "\n<VIDEO>",
+                            title + link + "\n![Broken](./demo.mp4)",
+                            title + link.replace("./demo.mp4", "./other.mp4"),
+                            title + preview.replace("Choose a passage", " ") + link,
+                            title + preview.replace("demo-poster.png", "icon.png") + link,
+                            title + preview.replace("demo-poster.png", "icon.jpg") + link]:
+                readme.write_text(invalid)
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    check_demo(folder)
+            readme.write_text(title + preview + link)
+            metadata = PngInfo()
+            metadata.add_text("Artist", "unexpected")
+            image.save(poster, pnginfo=metadata)
+            with self.assertRaisesRegex(ValueError, "poster metadata"):
+                check_demo(folder)
+            poster.write_bytes(b"broken")
+            with self.assertRaises(OSError):
+                check_demo(folder)
+
+    def test_binary_privacy(self):
+        with TemporaryDirectory() as root:
+            for filename in ["demo-poster.png", "demo.mp4"]:
+                path = Path(root) / filename
+                path.write_bytes(b"\0~/" + b"x\0")
+                self.assertFalse(private_file(path))
+                for secret in [b"~/" + b"private", b"user@" + b"example.org",
+                               b"ghp_" + b"a"*36, b"host.communities" + b".buzz.xyz"]:
+                    path.write_bytes(b"\0" + secret + b"\0")
+                    self.assertTrue(private_file(path))
+
     def test_readme(self):
         with TemporaryDirectory() as root:
             folder = Path(root)
@@ -107,6 +193,7 @@ class Checks(unittest.TestCase):
                                       "processes": [{"id": "run", "program": "reader", "args": []}]}})
         self.assertNotIn("args", data["host"]["processes"][0])
 
+    @patch.dict(os.environ, {"GITHUB_REF": ""})
     @patch("check.subprocess.check_output")
     def test_history(self, log):
         public = b"123+reader@" + b"users.noreply.github.com"
@@ -126,6 +213,36 @@ class Checks(unittest.TestCase):
             with self.subTest(index=index), self.assertRaises(ValueError) as failure:
                 check_history()
             self.assertNotIn(value.decode(), str(failure.exception))
+
+    @patch.dict(os.environ, {"GITHUB_REF": "refs/pull/1/merge", "GITHUB_SHA": "a"*40})
+    @patch("check.subprocess.check_output")
+    def test_only_synthetic_merge_is_exempt(self, git):
+        head, base, tip = [c*40 for c in (b"a", b"b", b"c")]
+        hidden = b"user@" + b"example.org"
+        public = b"reader@" + b"users.noreply.github.com"
+        github = b"noreply@" + b"github.com"
+
+        def entry(sha, author=public, committer=public):
+            return b"\0".join([sha, b"Reader", author, b"Signer", committer, b"change", b""])
+
+        def run(parents, history):
+            git.side_effect = lambda args, **kw: history if "log" in args else parents
+            check_history()
+
+        merge = entry(head, hidden, github)
+        parents = b" ".join([head, base, tip])
+        run(parents, entry(tip) + merge + entry(base))
+        for invalid in [merge + entry(base, hidden) + entry(tip),
+                        merge + entry(base) + entry(tip, hidden),
+                        entry(head, hidden, public), merge + entry(tip, hidden, github)]:
+            with self.assertRaisesRegex(ValueError, "noreply"):
+                run(parents, invalid)
+        for other in [head + b" " + tip, parents + b" " + base, tip + b" " + head + b" " + base]:
+            with self.assertRaisesRegex(ValueError, "noreply"):
+                run(other, merge)
+        for ref in ["refs/heads/main", "refs/pull/1/head", ""]:
+            with patch.dict(os.environ, {"GITHUB_REF": ref}), self.assertRaisesRegex(ValueError, "noreply"):
+                run(parents, merge)
 
     def test_privacy(self):
         for value in [b"name@" + b"example.org", b"/Users" + b"/person/path",
