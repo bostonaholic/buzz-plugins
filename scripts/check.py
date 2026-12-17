@@ -1,0 +1,281 @@
+"""Check public files and the single-module Buzz 1.0.19 package layout."""
+import base64
+from copy import deepcopy
+import json
+from pathlib import Path
+import re
+import subprocess
+import unicodedata
+
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+FIELDS = set("id name apiVersion minBuzzVersion description updates discovery host".split())
+PART = r"(?:0|[1-9][0-9]{0,8})"
+PRIVATE = re.compile(
+    rb"[\w.+-]+@[\w.-]+\.[a-z]{2,}|/(?:Users|home)/[^/\s]+/|[a-z]:\\Users\\|~/\w"
+    rb"|[\w.-]+\.communities\.buzz\.xyz|wss?://[\w.-]+|buzz://message\?channel=[\w-]+"
+    rb"|(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|nsec1|AKIA)[\w-]{16,}"
+    rb"|\bnpub1[a-z0-9]{58}\b|\b[a-f0-9]{64}@"
+    rb"|-----BEGIN [\w ]*PRIVATE KEY|bearer\s+[\w.-]{10,}"
+    rb"|(?:password|secret|token|api[_-]?key)[\"']?\s*[:=]\s*[\"']?[\w./+-]{8,}", re.I)
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def identifier(value):
+    return (isinstance(value, str) and len(value) <= 80 and
+            re.fullmatch(r"[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*", value))
+
+
+def label(value, size):
+    return isinstance(value, str) and value.strip() and len(value.encode()) <= size
+
+
+def manifest(data):
+    require(isinstance(data, dict) and data.keys() <= FIELDS, "unknown manifest field")
+    key = data.get("id")
+    require(identifier(key) and key.startswith("bostonaholic."), "invalid publisher or id")
+    require(label(data.get("name"), 80), "invalid name")
+    require(type(data.get("apiVersion")) is int and data["apiVersion"] == 1, "expected apiVersion 1")
+    if data.get("description") is not None:
+        require(label(data["description"], 280), "invalid description")
+    version = data.get("minBuzzVersion")
+    if version is not None:
+        require(isinstance(version, str) and re.fullmatch(fr"{PART}\.{PART}\.{PART}", version),
+                "invalid minBuzzVersion")
+    updates = data.get("updates")
+    if updates is not None:
+        require(isinstance(updates, dict) and updates.keys() == {"defaultEnabled"}
+                and isinstance(updates["defaultEnabled"], bool), "invalid updates")
+    discovery = data.get("discovery", {})
+    if discovery is not None:
+        require(isinstance(discovery, dict), "invalid discovery")
+        if discovery.get("category") is not None:
+            require(identifier(discovery["category"]), "invalid category")
+        tags = discovery.get("tags", [])
+        require(isinstance(tags, list) and len(tags) <= 16, "invalid tags")
+        seen = set()
+        for tag in tags:
+            require(label(tag, 80) and all(unicodedata.category(c) != "Cc" for c in tag), "invalid tag")
+            seen.add(" ".join(tag.lower().split()))
+        require(len(tags) == len(seen), "duplicate tag")
+    if data.get("host") is not None:
+        grants(data["host"])
+    return key
+
+
+def grants(host):
+    flags = set("mcp files managedFiles publicImages publicPages webhookGateway deviceSettingWrites".split())
+    lists = set("agentHooks agentExecution agentPromptSections networkOrigins commands processes".split())
+    require(isinstance(host, dict) and host.keys() <= flags | lists | {
+        "fileWrites", "privateFolders", "federatedIdentity"}, "unknown host grant")
+    require(host.get("fileWrites", False) is False and host.get("privateFolders", []) == [],
+            "bundled-only host grant")
+    for name in flags & host.keys():
+        require(isinstance(host[name], bool), "invalid host flag")
+    for name in lists & host.keys():
+        values = host[name]
+        require(isinstance(values, list) and len(values) <= 16, "invalid grant list")
+        if name in ("commands", "processes"):
+            for value in values:
+                program(value, name == "commands")
+            values = [v["id"] for v in values]
+        require(all(isinstance(v, str) for v in values) and len(set(values)) == len(values),
+                "invalid or duplicate grant")
+        if name in ("agentHooks", "agentExecution"):
+            require(all(v.count("/") == 1 and all(map(identifier, v.split("/"))) for v in values),
+                    "invalid agent type")
+        if name == "agentPromptSections":
+            require(set(values) <= {"callbacks", "routing", "publishing", "progress",
+                                   "working-location", "autonomy"}, "invalid prompt section")
+        if name == "networkOrigins" and values:
+            # Node and Buzz's url crate parse WHATWG origins. Require the
+            # exact canonical string, including IPv6 and default port rules.
+            result = subprocess.run(["node", "-e", """
+                const origins = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+                for (const value of origins) {
+                  if (!URL.canParse(value)) process.exit(1);
+                  const url = new URL(value);
+                  if (url.protocol !== "https:" || url.origin !== value) process.exit(1);
+                }
+            """], input=json.dumps(values), text=True)
+            require(result.returncode == 0, "invalid HTTPS origin")
+    identity = host.get("federatedIdentity")
+    if identity is not None:
+        require(isinstance(identity, dict) and identity.keys() == {"authority", "operations"}
+                and isinstance(identity["authority"], str)
+                and re.fullmatch(r"[a-zA-Z0-9-]{1,64}", identity["authority"]), "invalid authority")
+        ops = identity["operations"]
+        require(isinstance(ops, list) and 1 <= len(ops) <= 64, "invalid operations")
+        for op in ops:
+            require(isinstance(op, dict) and op.keys() == {"method", "path"}
+                    and op["method"] in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")
+                    and label(op["path"], 2048) and op["path"].startswith("/")
+                    and not re.search(r"[%\\?#\s]|//|/\.{1,2}(?:/|$)", op["path"]), "invalid operation")
+
+
+def program(item, command):
+    limits = {"maxInputBytes": 65536, "maxOutputBytes": 1048576}
+    options = limits.keys() if command else {"agentEnv", "bundled", "chosen", "managed"}
+    require(isinstance(item, dict) and item.keys() <= {"id", "program", "args", "artifact"} | options
+            and identifier(item.get("id")) and isinstance(item.get("program"), str)
+            and re.fullmatch(r"[a-zA-Z0-9._-]{1,80}", item["program"]), "invalid host program")
+    args = item.get("args", None if command else [])
+    require(isinstance(args, list) and len(args) <= 16 and
+            all(isinstance(arg, str) and len(arg.encode()) <= 1024 and chr(0) not in arg for arg in args),
+            "invalid arguments")
+    for name, limit in limits.items():
+        if item.get(name) is not None:
+            require(type(item[name]) is int and 1 <= item[name] <= limit, "invalid command limit")
+    require(item.get("chosen", False) is False and isinstance(item.get("agentEnv", False), bool)
+            and isinstance(item.get("bundled", False), bool), "invalid process flag")
+    managed = item.get("managed")
+    artifact = item.get("artifact")
+    require(sum((bool(item.get("bundled")), managed is not None, artifact is not None)) <= 1,
+            "conflicting process sources")
+    if managed is not None:
+        require(isinstance(managed, dict) and managed.keys() <= {"dir", "entry", "envPresence", "envFolders"}
+                and isinstance(managed.get("dir"), str) and re.fullmatch("[a-z0-9-]{1,64}", managed["dir"])
+                and managed.get("envFolders", []) == [], "invalid managed directory")
+        names = managed.get("envPresence", [])
+        require(isinstance(names, list) and len(names) <= 16 and all(
+            isinstance(n, str) and re.fullmatch("[A-Z0-9_]{1,64}", n) for n in names), "invalid variables")
+        if managed.get("entry") is not None:
+            require(isinstance(managed["entry"], str) and managed["entry"].count("/") <= 3 and all(
+                part not in (".", "..") and re.fullmatch("[a-zA-Z0-9._-]{1,80}", part)
+                for part in managed["entry"].split("/")), "invalid managed path")
+    if artifact is not None:
+        require(isinstance(artifact, dict) and artifact.keys() <= {"path", "sha256", "siblings"}
+                and label(artifact.get("path"), 4096) and artifact["path"].startswith(("/", "~/"))
+                and chr(0) not in artifact["path"], "invalid artifact path")
+        siblings = artifact.get("siblings", [])
+        require(isinstance(siblings, list) and len(siblings) <= 16, "invalid siblings")
+        names = set()
+        for sibling in siblings:
+            require(isinstance(sibling, dict) and sibling.keys() == {"name", "sha256"}
+                    and isinstance(sibling["name"], str) and sibling["name"] not in (".", "..")
+                    and re.fullmatch("[a-zA-Z0-9._-]{1,80}", sibling["name"]), "invalid sibling")
+            names.add(sibling["name"])
+        require(len(names) == len(siblings) and all(isinstance(file.get("sha256"), str)
+                and re.fullmatch("[0-9a-f]{64}", file["sha256"]) for file in [artifact, *siblings]),
+                "duplicate sibling or invalid artifact hash")
+
+
+def serialized_manifest(data):
+    """Match the 1.0.19 serde defaults and omitted fields for byte counting."""
+    result = {k: v for k, v in data.items() if v is not None}
+    if "discovery" in result:
+        result["discovery"] = {k: v for k, v in data["discovery"].items()
+                               if k in ("category", "tags") and v}
+    if "host" in result:
+        host = {k: deepcopy(v) for k, v in data["host"].items() if v}
+        host.setdefault("networkOrigins", [])
+        host.setdefault("commands", [])
+        for group in ("commands", "processes"):
+            for program in host.get(group, []):
+                for key in list(program):
+                    if program[key] is None or program[key] is False:
+                        del program[key]
+                if group == "processes":
+                    program.setdefault("args", [])
+                if "artifact" in program and not program["artifact"].get("siblings"):
+                    program["artifact"].pop("siblings", None)
+                if "managed" in program:
+                    program["managed"] = {k: v for k, v in program["managed"].items() if v}
+        result["host"] = host
+    return result
+
+
+def package(folder):
+    data = json.loads((folder / "manifest.json").read_bytes().decode("utf8"))
+    key = manifest(data)
+    module = folder / "plugin.js"
+    require(module.is_file() and module.stat().st_size <= 8 * 1024**2, "missing or oversized plugin.js")
+    artifact = {"manifest": serialized_manifest(data), "code": module.read_bytes().decode("utf8")}
+    readme = folder / "README.md"
+    if readme.exists():
+        require(readme.stat().st_size <= 256 * 1024, "README.md exceeds 256 KiB")
+        try:
+            artifact["readme"] = readme.read_bytes().decode("utf8")
+        except UnicodeDecodeError as error:
+            raise ValueError("README.md must be UTF-8") from error
+    for name, fmt, field in [("icon.png", "PNG", "iconPng"), ("icon.jpg", "JPEG", "iconJpg")]:
+        icon = folder / name
+        if icon.exists():
+            require(icon.stat().st_size <= 1024**2, "oversized icon")
+            with Image.open(icon) as image:
+                w, h = image.size
+                require(image.format == fmt and max(w, h) <= 4096 and w*h <= 1024**2, "invalid icon")
+                image.load()
+            artifact[field] = base64.b64encode(icon.read_bytes()).decode("ascii")
+    encoded = json.dumps(artifact, separators=(",", ":"), ensure_ascii=False).encode()
+    require(len(encoded) <= 8 * 1024**2, "plugin artifact exceeds 8 MiB")
+    result = subprocess.run(["node", ROOT / "scripts/module.mjs", module], capture_output=True, text=True)
+    require(result.returncode == 0, "invalid plugin.js: " + result.stderr.strip())
+    return key
+
+
+# GitHub signs web merges with its own noreply committer. Contributors
+# should use the noreply identity shown in their GitHub email settings.
+NOREPLY = re.compile(
+    rb"(?<![\w.+-])(?:(?:[0-9]+\+)?[\w-]+(?:\[bot\])?@users\.noreply\.github\.com"
+    rb"|noreply@github\.com)(?![\w.-])", re.I)
+
+
+def check_history():
+    raw = subprocess.check_output([
+        "git", "--no-replace-objects", "log", "--all", "--no-show-signature", "-z",
+        "--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B",
+    ], cwd=ROOT)
+    if not raw:
+        return
+    fields = raw.removesuffix(b"\0").split(b"\0")
+    require(len(fields) % 6 == 0, "unexpected git log format")
+    violations = []
+    for i in range(0, len(fields), 6):
+        sha, author, email, committer, address, message = fields[i:i+6]
+        if any(not NOREPLY.fullmatch(value) or re.search(rb"[a-fA-F0-9]{64}@", value)
+               for value in (email, address)):
+            violations.append(f"{sha[:12].decode()}: use GitHub noreply for author and committer")
+        for label, value in [("author", author), ("committer", committer), ("message", message)]:
+            if PRIVATE.search(NOREPLY.sub(b"", value)):
+                violations.append(f"{sha[:12].decode()}: private data in commit {label}")
+    require(not violations, "\n".join(violations))
+
+
+def main():
+    files = subprocess.check_output(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=ROOT)
+    folders = set()
+    for name in files.decode().split("\0"):
+        if not name:
+            continue
+        path = ROOT / name
+        require(not path.is_symlink() and path.is_file(), f"{name}: expected regular file")
+        require(not PRIVATE.search(name.encode()) and not PRIVATE.search(path.read_bytes()),
+                f"{name}: possible private data")
+        if name.startswith("plugins/"):
+            require(len(Path(name).parts) >= 3, f"{name}: expected package folder")
+            folders.add(ROOT / "plugins" / Path(name).parts[1])
+        if path.name == "manifest.json":
+            require(path.parent.parent == ROOT / "plugins", f"{name}: unexpected manifest")
+    ids = set()
+    for folder in sorted(folders):
+        try:
+            key = package(folder)
+            require(key not in ids, "duplicate plugin id")
+            ids.add(key)
+        except (OSError, ValueError) as error:
+            raise SystemExit(f"{folder.name}: {error}") from error
+    check_history()
+    print(f"Privacy and package checks passed ({len(ids)} plugins)")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
