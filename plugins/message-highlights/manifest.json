@@ -1,0 +1,8 @@
+{
+  "id": "bostonaholic.message-highlights",
+  "name": "Persistent Highlights",
+  "apiVersion": 1,
+  "minBuzzVersion": "1.0.19",
+  "description": "Highlight a passage on this device and revisit it from the conversation.",
+  "discovery": { "category": "productivity", "tags": ["messages", "highlights"] }
+}
