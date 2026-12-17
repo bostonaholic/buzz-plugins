@@ -11,5 +11,9 @@ Browse. Choose the folder containing `manifest.json` and `plugin.js`.
 Review its code and permissions before enabling it. Plugins run in the app
 and can access private conversations.
 
-See [contributor instructions](AGENTS.md) for validation.
+Contributing? Follow [AGENTS.md](AGENTS.md) for dependencies and local skills.
+Review [.githooks/](.githooks/) and run `git config core.hooksPath .githooks`
+to check staged files and outgoing commits from any Git client. This changes
+the hooks path for the clone, including linked worktrees.
+
 Licensed under [MIT](LICENSE).

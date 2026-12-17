@@ -1,4 +1,5 @@
 """Check public files and the single-module Buzz 1.0.19 package layout."""
+import argparse
 import base64
 from copy import deepcopy
 import json
@@ -6,6 +7,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unicodedata
 
 from PIL import Image
@@ -242,27 +245,28 @@ def check_demo(folder):
     readme = folder / "README.md"
     require(readme.is_file(), "missing README.md")
     text = readme.read_text(encoding="utf8")
-    require(not re.search(r"<video\b|!\[[^\]]*\]\(\s*<?(?:\./)?demo\.mp4\b", text, re.I),
+    require(not re.search(r"<video\b|<img\b[^>]*demo\.mp4\b|!\[[^\]]*\]\(\s*<?(?:\./)?demo\.mp4\b", text, re.I),
             "use a link to demo.mp4 instead of a video tag or MP4 image")
     lines = [line.rstrip() for line in text.splitlines() if line.strip()]
     require(len(lines) >= 2 and re.fullmatch(r"# \S.*", lines[0]), "start README.md with # Title")
-    poster = re.fullmatch(r"\[!\[([^\[\]]*)\]\(\./([\w.-]+\.png)\)\]\(\./demo\.mp4\)", lines[1])
-    if poster:
-        alt, name = poster.groups()
-        require(alt.strip() and alt.strip().lower() not in {"demo", "poster", "video"},
-                "describe the demo in the poster alt text")
-        path = folder / name
-        require(name.lower() != "icon.png" and path.is_file() and not path.is_symlink(),
-                "supply a separate PNG demo poster")
-        with Image.open(path) as image:
-            require(image.format == "PNG", "invalid PNG poster")
-            image.load()
-            require(not image.text and image.info.keys() <= {"srgb", "gamma", "dpi", "transparency", "aspect"},
-                    "strip poster metadata")
-    caption = 2 if poster else 1
-    require(len(lines) > caption and lines[caption] in (
+    poster = re.fullmatch(r"\[!\[([^\[\]]*)\]\(\./demo-poster\.png\)\]\(\./demo\.mp4\)", lines[1])
+    require(poster, "link ./demo-poster.png to ./demo.mp4 immediately below # Title")
+    alt = poster.group(1).strip()
+    require(alt and alt.lower() not in {"demo", "poster", "video"},
+            "describe the demo in the poster alt text")
+    path = folder / "demo-poster.png"
+    require(path.is_file() and not path.is_symlink(), "supply a separate PNG demo poster")
+    for icon in (folder / "icon.png", folder / "icon.jpg"):
+        if icon.is_file():
+            require(icon.read_bytes() != path.read_bytes(), "demo poster must differ from the icon")
+    with Image.open(path) as image:
+        require(image.format == "PNG", "invalid PNG poster")
+        image.load()
+        require(not image.text and image.info.keys() <= {"srgb", "gamma", "dpi", "transparency", "aspect"},
+                "strip poster metadata")
+    require(len(lines) > 2 and lines[2] in (
         "[Watch the demo (mp4)](./demo.mp4)", "▶ [Watch the demo (mp4)](./demo.mp4)"),
-        "link to ./demo.mp4 immediately below the title and optional poster")
+        "place the watch link immediately below the demo poster")
     check_video(folder / "demo.mp4")
 
 
@@ -313,10 +317,10 @@ def synthetic_merge():
             return row[0]
 
 
-def check_history():
+def check_history(extra=()):
     raw = subprocess.check_output([
         "git", "--no-replace-objects", "log", "--all", "--no-show-signature", "-z",
-        "--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B",
+        "--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B", *extra,
     ], cwd=ROOT)
     if not raw:
         return
@@ -326,10 +330,9 @@ def check_history():
     violations = []
     for i in range(0, len(fields), 6):
         sha, author, email, committer, address, message = fields[i:i+6]
-        if sha == merge and address == b"noreply@" + b"github.com":
-            continue
+        synthetic = sha == merge and address == b"noreply@" + b"github.com"
         if any(not NOREPLY.fullmatch(value) or re.search(rb"[a-fA-F0-9]{64}@", value)
-               for value in (email, address)):
+               for value in ((address,) if synthetic else (email, address))):
             violations.append(f"{sha[:12].decode()}: use GitHub noreply for author and committer")
         for label, value in [("author", author), ("committer", committer), ("message", message)]:
             if PRIVATE.search(NOREPLY.sub(b"", value)):
@@ -337,36 +340,132 @@ def check_history():
     require(not violations, "\n".join(violations))
 
 
-def main():
-    files = subprocess.check_output(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=ROOT)
+def check_tools(root):
+    required = {"buzz-plugin-authoring", "buzz-plugin-demo"}
+    agents, claude = root / ".agents/skills", root / ".claude/skills"
+
+    def contents(folder):
+        return {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+    skills = contents(agents)
+    for name in required:
+        body = skills.get(Path(name) / "SKILL.md", b"")
+        require(f"name: {name}\n".encode() in body, f"missing or invalid {name}/SKILL.md")
+    require(skills == contents(claude), "keep .agents/skills and .claude/skills byte-identical")
+    settings = json.loads((root / ".claude/settings.json").read_text(encoding="utf8"))
+    hooks = root / ".claude/hooks"
+    for event, matcher, script in [
+        ("PreToolUse", "Bash", "pre-commit-guard.mjs"),
+        ("PostToolUse", "Write|Edit|MultiEdit", "check-plugin-demo.mjs"),
+    ]:
+        command = f'node "$CLAUDE_PROJECT_DIR/.claude/hooks/{script}" || exit 2'
+        require((hooks / script).is_file() and any(
+            group.get("matcher") == matcher and any(
+                h.get("type") == "command" and h.get("command") == command for h in group.get("hooks", []))
+            for group in settings.get("hooks", {}).get(event, [])), f"missing {event} hook for {script}")
+    require((hooks / "validate.mjs").is_file(), "missing Claude validator")
+    for path in hooks.glob("*.mjs"):
+        result = subprocess.run(["node", "--check", path], text=True, capture_output=True)
+        require(result.returncode == 0, f"invalid {path.name}: {result.stderr.strip()}")
+    for path in [root / "scripts/validate.sh", root / ".githooks/pre-commit", root / ".githooks/pre-push"]:
+        if path.parent.name == ".githooks":
+            require(path.is_file() and os.access(path, os.X_OK), f"chmod +x .githooks/{path.name}")
+        require(subprocess.run(["sh", "-n", path]).returncode == 0, f"invalid {path.name}")
+
+
+def check_file(root, name):
+    path = root / name
+    require(not path.is_symlink() and path.is_file(), f"{name}: expected regular file")
+    require(not PRIVATE.search(name.encode()) and not private_file(path), f"{name}: possible private data")
+
+
+def check_files(root, names):
     folders = set()
-    for name in files.decode().split("\0"):
-        if not name:
-            continue
-        path = ROOT / name
-        require(not path.is_symlink() and path.is_file(), f"{name}: expected regular file")
-        require(not PRIVATE.search(name.encode()) and not private_file(path),
-                f"{name}: possible private data")
+    for name in names:
+        check_file(root, name)
+        path = root / name
         if name.startswith("plugins/"):
             require(len(Path(name).parts) >= 3, f"{name}: expected package folder")
-            folders.add(ROOT / "plugins" / Path(name).parts[1])
+            folders.add(root / "plugins" / Path(name).parts[1])
         if path.name == "manifest.json":
-            require(path.parent.parent == ROOT / "plugins", f"{name}: unexpected manifest")
+            require(path.parent.parent == root / "plugins", f"{name}: unexpected manifest")
+    check_tools(root)
     ids = set()
     for folder in sorted(folders):
         try:
-            key = package(folder)
             check_demo(folder)
+            key = package(folder)
             require(key not in ids, "duplicate plugin id")
             ids.add(key)
         except (OSError, ValueError) as error:
             raise SystemExit(f"{folder.name}: {error}") from error
-    check_history()
-    print(f"Privacy and package checks passed ({len(ids)} plugins)")
+    return len(ids)
+
+
+def git(*args):
+    return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=ROOT)
+
+
+def check_tree(revision):
+    # Validate the exact Git blobs, including file modes. Never run a validator
+    # or install dependencies from the staged or outgoing snapshot.
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        names = []
+        for row in git("ls-tree", "-rz", revision).split(b"\0")[:-1]:
+            meta, raw = row.split(b"\t", 1)
+            mode, _, oid = meta.split()
+            name = raw.decode()
+            path = root / name
+            require(mode in (b"100644", b"100755") and path.is_relative_to(root)
+                    and ".." not in path.parts and not path.exists(), "expected unique regular files")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(git("cat-file", "blob", oid.decode()))
+            path.chmod(int(mode, 8) & 0o777)
+            names.append(name)
+        return check_files(root, names)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--demo", metavar="SLUG")
+    options.add_argument("--staged", action="store_true")
+    options.add_argument("--pre-push", action="store_true")
+    args = parser.parse_args()
+    if args.demo is not None:
+        slug = args.demo
+        require(slug and slug not in (".", "..") and "/" not in slug, "invalid plugin folder")
+        folder = ROOT / "plugins" / slug
+        require(folder.is_dir() and not folder.is_symlink() and not folder.parent.is_symlink(),
+                "expected plugin directory")
+        for path in folder.iterdir():
+            if not path.is_dir() or path.is_symlink():
+                check_file(ROOT, str(path.relative_to(ROOT)))
+        check_demo(folder)
+        print("Privacy and package checks passed (plugin demo)")
+        return
+
+    outgoing = set()
+    if args.pre_push:
+        for line in sys.stdin:
+            _, oid, _, _ = line.split()
+            require(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", oid), "invalid pre-push object")
+            if oid.strip("0"):
+                outgoing.add(oid)
+    if args.staged:
+        count = check_tree(git("write-tree").decode().strip())
+    elif outgoing:
+        count = sum(check_tree(oid) for oid in outgoing)
+    else:
+        files = git("ls-files", "-co", "--exclude-standard", "-z")
+        count = check_files(ROOT, files.decode().split("\0")[:-1])
+    check_history(sorted(outgoing))
+    print(f"Privacy and package checks passed ({count} plugins)")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except ValueError as error:
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
         raise SystemExit(str(error)) from error

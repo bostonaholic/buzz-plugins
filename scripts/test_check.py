@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,7 +9,7 @@ from unittest.mock import patch
 
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
-from check import (PRIVATE, check_demo, check_history, check_video, manifest, package,
+from check import (PRIVATE, check_demo, check_history, check_tools, check_video, manifest, package,
                    private_file, serialized_manifest)
 
 VALID = dict(id="bostonaholic.test", name="Test", apiVersion=1)
@@ -109,19 +110,27 @@ class Checks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing README"):
                 check_demo(folder)
             readme.write_text(title + link)
-            check_demo(folder)
-            video.assert_called_once_with(folder / "demo.mp4")
+            with self.assertRaisesRegex(ValueError, "demo-poster"):
+                check_demo(folder)
             readme.write_text(title + preview + link)
             with self.assertRaisesRegex(ValueError, "separate PNG"):
                 check_demo(folder)
             image = Image.new("RGB", (32, 32))
             image.save(poster)
-            image.save(folder / "icon.png")
+            for name in ("icon.png", "icon.jpg"):
+                icon = folder / name
+                icon.write_bytes(poster.read_bytes())
+                with self.assertRaisesRegex(ValueError, "differ"):
+                    check_demo(folder)
+                icon.unlink()
+            Image.new("RGB", (1, 1)).save(folder / "icon.png")
             check_demo(folder)
-            for invalid in [title + preview, link, title + "Intro\n" + link,
-                            title + "    " + link, title + link + "\n<VIDEO>",
-                            title + link + "\n![Broken](./demo.mp4)",
-                            title + link.replace("./demo.mp4", "./other.mp4"),
+            video.assert_called_once_with(folder / "demo.mp4")
+            for invalid in [title + preview, link, title + "Intro\n" + preview + link,
+                            title + preview + "    " + link, title + preview + link + "\n<VIDEO>",
+                            title + preview + link + '\n<IMG alt="movie"\n src="./demo.mp4">',
+                            title + preview + link + "\n![Broken](./demo.mp4)",
+                            title + preview + link.replace("./demo.mp4", "./other.mp4"),
                             title + preview.replace("Choose a passage", " ") + link,
                             title + preview.replace("demo-poster.png", "icon.png") + link,
                             title + preview.replace("demo-poster.png", "icon.jpg") + link]:
@@ -232,6 +241,9 @@ class Checks(unittest.TestCase):
         merge = entry(head, hidden, github)
         parents = b" ".join([head, base, tip])
         run(parents, entry(tip) + merge + entry(base))
+        for field in [b"Reader", b"Signer", b"change"]:
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "private data"):
+                run(parents, merge.replace(field, hidden) + entry(base) + entry(tip))
         for invalid in [merge + entry(base, hidden) + entry(tip),
                         merge + entry(base) + entry(tip, hidden),
                         entry(head, hidden, public), merge + entry(tip, hidden, github)]:
@@ -243,6 +255,35 @@ class Checks(unittest.TestCase):
         for ref in ["refs/heads/main", "refs/pull/1/head", ""]:
             with patch.dict(os.environ, {"GITHUB_REF": ref}), self.assertRaisesRegex(ValueError, "noreply"):
                 run(parents, merge)
+
+    def test_repo_hooks_and_mirrors(self):
+        source = Path(__file__).resolve().parents[1]
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for folder in [".agents/skills", ".claude/skills", ".claude/hooks", ".githooks"]:
+                shutil.copytree(source / folder, root / folder)
+            (root / "scripts").mkdir()
+            for file in [".claude/settings.json", "scripts/validate.sh"]:
+                shutil.copy(source / file, root / file)
+            check_tools(root)
+            for file, replacement in [
+                (".claude/skills/buzz-plugin-demo/SKILL.md", b"drift"),
+                (".agents/skills/buzz-plugin-authoring/SKILL.md", b""),
+                (".claude/settings.json", b"{}"),
+                (".claude/hooks/check-plugin-demo.mjs", b"invalid syntax here"),
+            ]:
+                path = root / file
+                original = path.read_bytes()
+                path.write_bytes(replacement)
+                with self.subTest(file=file), self.assertRaises(ValueError):
+                    check_tools(root)
+                path.write_bytes(original)
+            (root / ".githooks/pre-commit").chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "chmod"):
+                check_tools(root)
+            (root / ".claude/hooks/pre-commit-guard.mjs").unlink()
+            with self.assertRaisesRegex(ValueError, "PreToolUse"):
+                check_tools(root)
 
     def test_privacy(self):
         for value in [b"name@" + b"example.org", b"/Users" + b"/person/path",

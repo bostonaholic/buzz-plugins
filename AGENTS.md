@@ -14,8 +14,8 @@ metadata and commit log manually. The scanner catches common patterns only.
 
 Every plugin must include a playable H.264 `demo.mp4` (at most 10 MiB).
 Use fictional data, strip metadata, and review the footage for private details.
-Place the watch link immediately below the plugin README title. Prefer a
-linked PNG poster with descriptive alt text above the link, as shown here.
+Put a linked demo-poster.png with descriptive alt text and the watch link
+immediately below the plugin README title.
 
 ```markdown
 # Plugin name
@@ -35,7 +35,20 @@ To record Persistent Highlights from the repository root, run
 the plugin folder. The recording runs the plugin in a simulated Buzz host.
 
 Use Node 22+, FFmpeg with libx264 and ffprobe, and Python 3.11+ in a virtual
-environment. Before a PR run
+environment. Create it with `python3 -m venv .venv` and activate it with
+`. .venv/bin/activate`. After reviewing the hooks, run
+`git config core.hooksPath .githooks` once per clone. Git checks the staged
+files before commit and outgoing snapshots before push. This setting
+replaces any existing hooks path and applies to linked worktrees.
+
+Use [buzz-plugin-authoring](.agents/skills/buzz-plugin-authoring/SKILL.md)
+and [buzz-plugin-demo](.agents/skills/buzz-plugin-demo/SKILL.md). Mirror
+changes under `.claude/skills/` as byte-identical regular files. Claude Code
+checks plugin demos after edits and validates the local checkout before
+commit, push, PR creation or merge. Shell detection covers literal commands.
+Git hooks and CI run independently.
+
+Before committing or opening a PR run
 
 1. `npm ci --ignore-scripts && python3 -m pip install -r requirements.txt`
 2. `python3 scripts/check.py` (files, packages and reachable commit history)
