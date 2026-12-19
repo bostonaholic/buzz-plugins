@@ -38,7 +38,7 @@ try {
   await browser.close();
 }
 
-copyFileSync(join(directory, "0282.png"), join(directory, "demo-poster.png"));
+copyFileSync(join(directory, "0196.png"), join(directory, "demo-poster.png"));
 execFileSync("ffmpeg", [
   "-v", "error", "-framerate", "30", "-i", join(directory, "%04d.png"),
   "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "15", "-preset", "medium",

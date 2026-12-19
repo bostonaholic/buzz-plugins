@@ -2,6 +2,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
+import { renderToStaticMarkup } from "react-dom/server";
 import { apply } from "../plugins/message-highlights/plugin.js";
 
 const $ = (q) => document.querySelector(q);
@@ -159,7 +160,7 @@ footer svg:last-child{opacity:.5}
 #reload{bottom:48%;font-size:18px}
 #overlay{position:absolute;inset:0;z-index:2;background:#f3f3f4c9;backdrop-filter:blur(5px)}
 .tabs{border-bottom:1px solid var(--border-standard);height:48px;font-size:15px;padding:0 20px;gap:22px}
-.tabs b{padding:6px 14px;font-weight:570;background:#f2f2f3;border-radius:16px}
+.tabs b{display:flex;align-items:center;gap:7px;padding:6px 14px;font-weight:570;background:#f2f2f3;border-radius:16px}
 main{height:694px;padding:20px 0}
 #panel{min-width:0}
 #pointer{position:absolute;z-index:10;pointer-events:none;filter:drop-shadow(0 1px 2px #0005);transform-origin:2px 2px}
@@ -194,7 +195,7 @@ ${row("feel", 1, 17, "I liked the texture of the last issue.", "", true)}
 ${row("paper", 0, 18, 'Agreed. Let’s keep the same finish.<br><span id="second">Use <b>uncoated stock</b> for the cover.</span><br><span class="reaction">👍 2</span>', "", true)}
 ${row("confirm", 2, 20, "Perfect. I’ll call the printer.", "", true)}
 </div>${composer("Reply in thread")}</div></div>
-<div id="panel" hidden><div class="tabs"># print-room <b>Highlights　×</b><i></i>${icon("plus")}</div><main></main></div>
+<div id="panel" hidden><div class="tabs"># print-room <b></b><i></i>${icon("plus")}</div><main></main></div>
 </div>
 <aside></aside><div id="toast" hidden></div>
 <div id="overlay" hidden><div id="reload">${icon("reload", 22)}Reloading Persistent Highlights…</div></div>
@@ -266,6 +267,7 @@ const ui = {
 };
 const ctx = {
   react: React,
+  agents: { addTool() {}, addInstructions() {} },
   relay: { snapshot: () => relay, subscribe: () => () => {} },
   reflect: { get: () => ui },
   panels: {
@@ -301,6 +303,8 @@ function verify(n) {
   );
 }
 function showPanel() {
+  $(".tabs b").innerHTML = renderToStaticMarkup(h(registered.tabIcon)) + registered.title + "　×";
+  ensure($(".tabs b svg"), "Missing tab icon");
   room.hidden = true;
   panel.hidden = false;
   flushSync(() =>
@@ -334,7 +338,9 @@ function menu(x, y, items, run) {
     }
     const [name, label, action] = item;
     const b = document.createElement("button");
-    b.innerHTML = (name ? icon(name) : '<span style="width:18px"></span>') + "<span>" + label + "</span>";
+    const glyph = typeof name === "string" ? icon(name) : renderToStaticMarkup(h(name));
+    b.innerHTML = glyph + "<span>" + label + "</span>";
+    ensure(b.querySelector("svg"), "Missing icon for " + label);
     if (action) {
       b.id = "choice";
       b.onclick = () => {
@@ -382,7 +388,7 @@ function context(selector) {
       ["copy", "Copy highlight"],
       ["quote", "Quote highlight"],
       null,
-      [null, action.title, true],
+      [action.icon, action.title, true],
       null,
       ["reply", "Reply in thread"],
       ["copy", "Copy link"],
