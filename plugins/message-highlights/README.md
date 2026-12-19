@@ -1,6 +1,6 @@
 # Persistent Highlights
 
-[![Persistent Highlights demo — save a linked deadline and a thread reply, then reopen both after a plugin reload.](./demo-poster.png)](./demo.mp4)
+[![A highlighted deadline and the Highlight selection menu item beside a selected thread reply.](./demo-poster.png)](./demo.mp4)
 
 [Watch the demo (mp4)](./demo.mp4)
 
@@ -21,6 +21,36 @@ Browse. Review the code before enabling it. No build or host grants are needed.
 5. Choose **Remove** in the list or reselect the exact passage and choose
    **Remove highlight**. Use **Undo** to restore it.
 
+## Ask your agent
+
+Ask your agent to “highlight ‘Plant in spring’ in this reply” or “remove my
+highlight on ‘Plant in spring’.” Include a message link when needed. Agent
+changes appear in **View highlights** and paint when the message is visible.
+**Undo** works for agent removals. The demo shows the manual controls.
+
+| Tool | Required inputs | Result |
+| --- | --- | --- |
+| `message_highlights_add` | `message_id`, `quote` | Saves one unique exact passage or returns the existing highlight ID. |
+| `message_highlights_list` | None | Lists IDs, quotes, authors, message and thread references and known status. Optional `message_id` filters to one message. |
+| `message_highlights_remove` | `highlight_id` | Removes one highlight using its `id` from the list. |
+
+All three tools default to the current channel, including threads. Only in a
+confirmed private chat between you and your agent can the agent supply
+`channel_id` to target another channel. Both of you need read access in
+the active community. Calls without a conversation are refused.
+
+Use the text as displayed, including whitespace. For repeated text, quote a
+longer unique passage. Offscreen messages must be simple single-line text.
+Open formatted or multiline messages before asking. Adding a highlight
+reads the message through Buzz to verify its current revision and access.
+Listing and removing use the saved copy, even after an edit or deletion.
+
+**Privacy** — Agent instructions require an explicit request from the owner.
+Buzz supplies the agent’s owner and conversation but does not identify who
+requested a tool call. Tool arguments and results can expose excerpts to
+the agent’s model, including past text returned by the list tool. Avoid
+highlighting confidential text.
+
 ## What stays on this device
 
 The plugin uses WebKit localStorage under `bostonaholic.message-highlights.store.v1`
@@ -30,10 +60,10 @@ The per-key limit is two million UTF-16 units. Device quota can be lower.
 A failed write leaves the previous data intact. Retry a failed read from the panel.
 
 Other code running in the app can read this storage. Excerpts are unencrypted.
-They stay local, including after a source edit or deletion, until you remove
-them or the app's website data is cleared or evicted. No device sync or export.
-Avoid highlighting confidential text. The plugin issues no network reads.
-It observes deletion events already received by the active session.
+The device retains them after a source edit or deletion until you remove
+them or the app's website data is cleared or evicted. No device sync or
+export. Manual highlighting observes deletion events already received by
+the active session.
 
 ## Compatibility
 
@@ -64,4 +94,7 @@ file as a blob in Chromium with synthetic Buzz services and React. Set
 For live verification, add this folder through Browse. Test selection from a
 link and a reply, both themes, virtual scrolling, Remove and Undo, clipboard,
 exact jumps, a plugin reload, and a full Buzz restart with the same account.
-Verify another viewer and community see no previous excerpts.
+Verify another viewer and community see no previous excerpts. Ask an agent
+to add, list and remove a highlight in a shared channel, then repeat from
+a private chat targeting that channel. Confirm a shared chat cannot target
+another channel.
