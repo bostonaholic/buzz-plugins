@@ -1,0 +1,7 @@
+{
+  "id": "bostonaholic.community-switcher",
+  "name": "Community Switcher",
+  "apiVersion": 1,
+  "minBuzzVersion": "1.0.19",
+  "description": "See community shortcut numbers and switch by name or address."
+}

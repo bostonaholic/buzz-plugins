@@ -3,6 +3,8 @@
 Independent plugins for [Buzz Desktop](https://github.com/block/buzz-app).
 Each folder under `plugins/` is a standalone package. No build is required.
 
+[Community Switcher](plugins/community-switcher/) shows shortcut numbers and lets you switch communities by name.
+
 [Persistent Highlights](plugins/message-highlights/) saves selected passages on this
 device and links back to the original messages.
 [Shared To-Do List](plugins/todo-list/) lets agents request your review with a title and a message link.

@@ -1,0 +1,130 @@
+import * as React from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+
+const h = React.createElement;
+const style = document.createElement("style");
+style.textContent = `
+:root{--text-standard:#21242a;--text-subtle:#505765;--surface-popover:white;--side:#f4f5f7;
+--affordance-sidebar-hover:#eaecef;--surface-sidebar-selected:#dce2ea;--border-focus:#215ac1;
+--surface-navigation-selected:var(--surface-sidebar-selected);--affordance-popover-selected:var(--affordance-sidebar-hover);
+--text-sidebar-hover:var(--text-standard);--text-sidebar-selected:var(--text-standard);--text-navigation-selected:var(--text-standard)}
+:root.dark{--text-standard:#f3f4f7;--text-subtle:#bdc4d1;--surface-popover:#202227;--side:#181a1e;
+--affordance-sidebar-hover:#333742;--surface-sidebar-selected:#404653;--border-focus:#91bcff}
+body{margin:0;font:14px system-ui;color:var(--text-standard);background:var(--surface-popover)}
+button{color:inherit;background:none;border:none;cursor:pointer}
+header{height:48px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;background:var(--side)}
+header strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+aside{width:220px;background:var(--side);padding:12px;box-sizing:border-box;min-height:calc(100vh - 48px);font-size:13px}
+h4{margin:12px 8px;color:var(--text-subtle)} kbd{font:12px system-ui;box-shadow:0 0 0 1px #8886;border-radius:4px;padding:1px 5px}
+.popup,[role=dialog],output{position:fixed;background:var(--surface-popover);box-shadow:0 8px 44px #0002,0 0 0 1px #8884;border-radius:12px}
+.popup{right:12px;top:46px;padding:6px}
+[role=dialog]{top:16vh;left:50%;transform:translateX(-50%);width:min(510px,92vw);padding:8px;box-sizing:border-box}
+output{bottom:36px;left:50%;transform:translateX(-50%);padding:12px 18px;white-space:nowrap}
+main{position:absolute;left:252px;top:70px;right:32px}
+@media(max-width:660px){main{display:none}}
+`;
+document.head.append(style);
+const root = createRoot(document.body.appendChild(document.createElement("div")));
+const listeners = new Set(), effects = [], registry = {};
+const data = window.data = { viewer: "first", status: "ready", selected: "https://northstar.example.org",
+  memberships: ["Northstar","Fieldwork","Loomhouse","Sandbox", ...Array.from({length:7}, (_,i) => "Team " + (5+i))]
+    .map((name,i) => ({ name, id: "https://" + name.toLowerCase().replace(" ","") + ".example.org",
+      icon: "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" rx="5" fill="${["#4057a8","#097760","#99582e","#85489a"][i%4]}"/><path d="${["M10 2L12 8L18 10L12 12L10 18L8 12L2 10L8 8Z","M4 14L9 4H16L11 14Z","M4 4H9V11H16V16H4Z","M3 10L10 3L17 10L10 17Z"][i%4]}" fill="white"/></svg>`) })) };
+const calls = window.calls = [], notices = window.notices = [], deferred = window.deferred = [];
+let surface, opener, loading, module;
+const render = () => { if (!loading) flushSync(() => root.render(h(Host))); };
+function close() {
+  surface = undefined;
+  render();
+  opener?.focus();
+}
+function show(name) {
+  opener = document.activeElement;
+  surface = name;
+  render();
+}
+function Host() {
+  const { toolbar, side, palette, settings } = registry;
+  const active = data.memberships.find(row => row.id === data.selected)?.name ?? "Personal space";
+  return h(React.Fragment, null,
+    h("header", null, h("strong", null, "Buzz   /   " + active),
+      toolbar && h("button", { id:"trigger", "aria-label": toolbar.title, onClick: () => show("popup") }, toolbar.icon)),
+    side && h("aside", null, h("h4", null, side.title), h(side.component), h("h4", null, "Channels")),
+    window.demo && h(window.demo, { active }),
+    surface === "settings" && h(settings.component),
+    surface === "popup" && toolbar && h("div", { className:"popup" }, h(toolbar.content, { close })),
+    surface === "palette" && h("div", { role:"dialog" }, h(palette.component, { close })));
+}
+function register(key, value) {
+  if (registry[key]) throw Error("Duplicate " + key);
+  registry[key] = value;
+  render();
+  const remove = () => { if (registry[key] === value) { delete registry[key]; render(); } };
+  effects.push(remove);
+  return remove;
+}
+const ui = {
+  KeyboardShortcut: ({ text }) => h("kbd", null, text),
+  Avatar: ({ src, fallback }) => src ? h("img", { width:18, height:18, src, alt:"" }) : fallback[0],
+  SwitchPreferenceRow: ({ label, checked, onCheckedChange, feedback }) => h("label", null,
+    h("input", { type:"checkbox", checked, onChange:e => onCheckedChange(e.target.checked) }), label, feedback),
+  toast({ message }) {
+    notices.push(message);
+    const node = document.body.appendChild(document.createElement("output"));
+    node.textContent = message;
+    return () => node.remove();
+  },
+};
+const services = { ui, sidebarSections:{ cardLifecycle:true, registerCard:c => register("side",c) },
+  navigationToolbar:{ register:c => register("toolbar",c) } };
+window.update = patch => {
+  Object.assign(data, patch);
+  for (const listener of listeners) listener();
+  render();
+};
+const ctx = {
+  react: React, effect: fn => effects.push(fn()), reflect:{ get:key => services[key] },
+  communityReader:{ snapshot:() => data, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } },
+  pages:{ registerQuickView:c => register("palette",c), openQuickView:id => {
+    if (id !== registry.palette.id) throw Error(id);
+    show("palette");
+  } },
+  settingsCards:{ register:c => register("settings",c) },
+  shortcuts:{ register:c => register(c.id,c) },
+  navigation:{ async open(target) {
+    calls.push(target);
+    if (window.hold) return new Promise((resolve,reject) => deferred.push({ resolve,reject }));
+    update({ selected:target.scope?.communityOrigin ?? null });
+    return { status:"opened" };
+  } },
+};
+window.run = id => {
+  const item = registry[id];
+  if (item && (!item.when || item.when())) void item.run();
+};
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && surface) close();
+  if (!(e.metaKey || e.ctrlKey)) return;
+  if (e.shiftKey && e.key.toLowerCase() === "d") run("switch");
+  else if (/^[1-9]$/.test(e.key) && data.memberships[e.key-1]) update({selected:data.memberships[e.key-1].id});
+  else return;
+  e.preventDefault();
+});
+document.addEventListener("pointerdown", e => {
+  if (["popup","palette"].includes(surface) && !e.target.closest(".popup,[role=dialog],#trigger")) close();
+});
+Object.assign(window, { show, registry, listeners,
+  unload() { loading = true; surface = undefined; while (effects.length) effects.pop()(); loading = false; render(); },
+  async load(code, legacy = false) {
+    if (code) {
+      const url = URL.createObjectURL(new Blob([code], { type:"text/javascript" }));
+      try { module = await import(url); } finally { URL.revokeObjectURL(url); }
+    }
+    if (legacy) { delete services.navigationToolbar; delete services.sidebarSections.cardLifecycle; delete services.ui; }
+    loading = true;
+    module.apply(ctx);
+    loading = false;
+    render();
+  },
+});

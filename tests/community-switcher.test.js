@@ -1,0 +1,220 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+import { setup } from "../scripts/community-browser.mjs";
+import { destinations, inject, preference, transition } from "../plugins/community-switcher/plugin.js";
+
+const joined = ["one","two","three"].map(name => ({id:"https://" + name + ".example.org", name}));
+test("slot order, canonical origin, real names, cascading collisions and icon precedence", () => {
+  const rows = destinations([
+    { ...joined[0], name:"Alpha Beta", publishedName:"ONE.EXAMPLE.ORG" },
+    { ...joined[1], publishedName:" alpha   beta ", publishedIcon:"fresh", icon:"old" },
+    { ...joined[2], name:"one.example.org" },
+    { id:"https://FOUR.example.org.:443/", name:"four.example.org" },
+    { id:"https://five.example.org/path" },
+  ], false);
+  assert.deepEqual(rows.map(r => r.label), ["Personal space","one.example.org","two.example.org","three.example.org","four","https://five.example.org/path"]);
+  assert.equal(rows[2].icon, "fresh");
+  assert.equal(rows[4].url, "https://four.example.org");
+  assert.equal(rows[4].keycap, "Ctrl+4");
+  assert.equal(rows[5].url, undefined);
+  assert.equal(destinations(joined,true)[1].keycap, "⌘1");
+});
+test("silent baseline and reset, previous Personal, removed previous and reorder", () => {
+  const snapshot = { status:"ready", viewer:"a", memberships:joined, selected:null };
+  const a = transition(undefined,snapshot);
+  assert.equal(a.changed,false);
+  const b = transition(a,{...snapshot,selected:joined[1].id});
+  assert.equal(b.previous,null);
+  assert.equal(b.changed,true);
+  const c = transition(b,{...snapshot,selected:joined[1].id,memberships:[...joined].reverse()},b.previous);
+  assert.equal(c.changed,false);
+  assert.equal(transition(c,{...snapshot,memberships:[]}).previous,undefined);
+  assert.equal(transition(c,{...snapshot,viewer:"b"}).changed,false);
+});
+test("only boolean storage values count", () => {
+  assert.deepEqual(preference(null),{checked:true});
+  assert.deepEqual(preference("false"),{checked:false});
+  for (const raw of ["{","null","1",'"false"']) assert.match(preference(raw).feedback,/not saved/);
+});
+
+let browser;
+before(async () => { browser = await chromium.launch(); });
+after(async () => { await browser.close(); });
+async function open(t, legacy = false) {
+  const page = await browser.newPage();
+  const errors = [];
+  t.after(async () => { await page.close(); assert.deepEqual(errors,[]); });
+  await setup(page, errors, false, legacy);
+  return page;
+}
+test("all surfaces share slots, current no-op, keyboard focus, wrap and outside dismissal", async t => {
+  const p = await open(t);
+  assert.deepEqual(inject,["react","communityReader","navigation","pages","shortcuts","settingsCards"]);
+  assert.deepEqual(await p.evaluate(() => [Object.keys(registry).sort(),registry.side.collapsible,
+    registry.switch.binding,registry.previous.allowInEditable]),[["palette","previous","settings","side","switch","toolbar"],false,
+    {mod:true,shift:true,key:"d"},false]);
+  const rows = p.locator("aside button");
+  const shape = loc => loc.evaluateAll(nodes => nodes.map(n => [n.title,n.getAttribute("aria-current"),n.querySelector("kbd")?.textContent]));
+  const expected = await shape(rows);
+  assert.equal(expected.length,12);
+  assert.equal(await p.locator("aside kbd").count(),9);
+  await rows.nth(1).click();
+  await p.keyboard.press("Control+Shift+d");
+  assert.deepEqual(await shape(p.getByRole("option")),expected);
+  await p.locator('[role=option][aria-current]').click();
+  await p.locator("#trigger").click();
+  assert.deepEqual(await shape(p.locator(".popup button")),expected);
+  assert.equal(await p.locator(".popup :focus").getAttribute("aria-current"),"true");
+  for (const key of ["Home","ArrowUp","End","ArrowDown","ArrowDown","Space"]) await p.keyboard.press(key);
+  assert.equal(await p.locator("#trigger:focus").count(),1);
+  assert.deepEqual(await p.evaluate(() => [calls,notices,registry.previous.when()]),[[],[],false]);
+  await p.locator("#trigger").click();
+  await p.mouse.click(5,5);
+  assert.equal(await p.locator(".popup").count(),0);
+});
+test("palette focus, filter, stable height, digit and IME handling, wrap, Enter and Escape", async t => {
+  const p = await open(t);
+  const key = k => p.keyboard.press(k);
+  await key("Control+Shift+d");
+  const input = p.getByRole("combobox");
+  assert.equal(await input.evaluate(n => n === document.activeElement),true);
+  await input.dispatchEvent("keydown",{key:"3",isComposing:true});
+  await key("ArrowUp");
+  assert.equal(await p.locator('[aria-selected=true] .csw-name').innerText(),"Team 11");
+  assert.ok(await p.getByRole("listbox").evaluate(n => n.scrollTop > 0));
+  const height = async () => (await p.getByRole("dialog").boundingBox()).height;
+  const initial = await height();
+  await input.fill("zzz");
+  await key("Enter");
+  assert.equal(await p.getByRole("status").innerText(),"No matches");
+  await input.fill("team");
+  await key("1");
+  assert.equal(await input.inputValue(),"team1");
+  await input.fill("fieldwork.example");
+  assert.match(await p.locator("dialog kbd,[role=dialog] kbd").innerText(),/2$/);
+  assert.equal(await height(),initial);
+  await key("Enter");
+  assert.deepEqual(await p.evaluate(() => calls),[{version:1,kind:"page",pluginId:"buzz.channels",pageId:"channels",
+    scope:{viewer:"first",communityOrigin:"https://fieldwork.example.org"}}]);
+  await key("Control+Shift+d");
+  assert.match(await p.locator("[aria-selected=true]").innerText(),/Northstar/);
+  await key("3");
+  await key("Control+Shift+d");
+  await key("Escape");
+  assert.deepEqual(await p.evaluate(() => [calls.length,notices.length,data.selected]),[2,2,"https://loomhouse.example.org"]);
+});
+test("native switches close overlays, update numbering and history, dismiss prior toast", async t => {
+  const p = await open(t);
+  await p.evaluate(() => { data.memberships[1].publishedName="Hydrated"; update({memberships:data.memberships.reverse()}); });
+  await p.keyboard.press("Control+Shift+d");
+  await p.keyboard.press("Control+2");
+  assert.equal(await p.getByRole("dialog").count(),0);
+  await p.locator("#trigger").click();
+  await p.keyboard.press("Control+3");
+  assert.equal(await p.locator(".popup").count(),0);
+  assert.deepEqual(await p.evaluate(() => [calls.length,notices.length]),[0,2]);
+  assert.match(await p.locator("output").innerText(),/Team 9 · .*3$/);
+  await p.evaluate(() => { run("previous"); run("previous"); });
+  assert.equal(await p.evaluate(() => data.selected), "https://team9.example.org");
+  await p.locator("aside button").first().click();
+  assert.equal(await p.evaluate(() => calls.at(-1).scope),null);
+  await p.evaluate(() => { run("previous"); run("previous"); update({memberships:[]}); run("previous"); });
+  assert.deepEqual(await p.evaluate(() => [calls.length,data.selected,registry.previous.when()]),[5,null,false]);
+});
+test("legacy services, loading, unavailable, empty and one membership", async t => {
+  const p = await open(t,true);
+  assert.deepEqual(await p.evaluate(() => ["toolbar" in registry,"collapsible" in registry.side]),[false,false]);
+  for (const status of ["loading","unavailable"]) {
+    await p.evaluate(status => update({status}), status);
+    assert.equal(await p.locator("aside button").count(),0);
+    assert.match(await p.locator("aside").innerText(),/Loading|unavailable/);
+  }
+  await p.evaluate(() => update({status:"ready",memberships:data.memberships.slice(0,1)}));
+  assert.equal(await p.locator("aside button").count(),2);
+  await p.evaluate(() => update({memberships:[],selected:null}));
+  assert.equal(await p.locator("aside button").count(),1);
+});
+test("failures, cancellation, supersession, removal, viewer change, unload and reactivation", async t => {
+  const p = await open(t);
+  await p.evaluate(async () => {
+    window.hold = true;
+    const click = () => document.querySelectorAll("aside button")[2].click();
+    for (const status of ["cancelled","superseded","failed","reject"]) {
+      click();
+      const task = deferred.shift();
+      if (status === "reject") task.reject(Error("offline"));
+      else task.resolve({status});
+      await new Promise(resolve => setTimeout(resolve,0));
+    }
+    click(); click();
+    deferred.pop().resolve({status:"opened"});
+    deferred.pop().reject();
+    click(); update({memberships:data.memberships.filter((_,i) => i !== 1)});
+    deferred.pop().reject();
+    click(); update({viewer:"other"}); deferred.pop().reject();
+    click(); unload(); deferred.pop().reject();
+  });
+  assert.deepEqual(await p.evaluate(() => [notices,listeners.size,Object.keys(registry),document.querySelectorAll("output").length]),
+    [["Couldn’t switch to Fieldwork","Couldn’t switch to Fieldwork"],0,[],0]);
+  await p.evaluate(async () => { await load(); update({selected:null}); });
+  assert.deepEqual(await p.evaluate(() => [listeners.size,notices.length]),[1,3]);
+});
+test("viewer isolation, preference reload, corrupt and denied writes", async t => {
+  const p = await open(t);
+  await p.evaluate(() => show("settings"));
+  const box = p.getByRole("checkbox");
+  await box.click();
+  await p.evaluate(async () => { update({selected:null}); unload(); await load(); show("settings"); });
+  assert.equal(await box.isChecked(),false);
+  assert.deepEqual(await p.evaluate(() => notices),[]);
+  await p.evaluate(() => update({viewer:"second"}));
+  assert.equal(await box.isChecked(),true);
+  assert.equal(await p.evaluate(() => registry.previous.when()),false);
+  await p.evaluate(() => {
+    localStorage.setItem(localStorage.key(0),"{");
+    update({viewer:"first"});
+    Storage.prototype.setItem = () => { throw Error("quota"); };
+  });
+  assert.match(await p.locator("label").innerText(),/not saved/);
+  await box.click();
+  assert.match(await p.locator("label").innerText(),/not saved/);
+});
+test("220px card, compact viewport, long accessible names and unclipped keys in both themes", async t => {
+  const p = await open(t);
+  await p.evaluate(() => { data.memberships[0].name="A".repeat(95); update({}); });
+  for (const width of [320,390]) for (const theme of ["light","dark"]) {
+    await p.setViewportSize({width,height:568});
+    await p.evaluate(theme => document.documentElement.className=theme,theme);
+    await p.keyboard.press("Control+Shift+d");
+    assert.ok(await p.evaluate(() => document.body.scrollWidth <= innerWidth && document.querySelector("aside").offsetWidth === 220 &&
+      [...document.querySelectorAll("kbd")].every(k => k.getBoundingClientRect().right <= k.parentElement.getBoundingClientRect().right)));
+    assert.match(await p.locator("aside [aria-current]").getAttribute("aria-label"),/A{95}/);
+    await p.keyboard.press("Escape");
+  }
+});
+
+test("search placeholder meets 4.5:1 contrast in both themes", async t => {
+  const p = await open(t);
+  await p.setViewportSize({width:390,height:760});
+  await p.keyboard.press("Control+Shift+d");
+  for (const theme of ["dark","light"]) {
+    const ratio = await p.getByRole("combobox").evaluate((input, theme) => {
+      document.documentElement.className = theme;
+      function luminance(rgb) {
+        const [r,g,b] = rgb.match(/\d+/g).map(value => {
+          const c = Number(value) / 255;
+          return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126*r + 0.7152*g + 0.0722*b;
+      }
+      const placeholder = getComputedStyle(input, "::placeholder");
+      if (placeholder.opacity !== "1" || !placeholder.color.startsWith("rgb(")) return 0;
+      const a = luminance(placeholder.color);
+      const b = luminance(getComputedStyle(input.closest('[role="dialog"]')).backgroundColor);
+      return (Math.max(a,b) + 0.05) / (Math.min(a,b) + 0.05);
+    }, theme);
+    t.diagnostic(theme + " contrast " + ratio.toFixed(2));
+    assert.ok(ratio >= 4.5);
+  }
+});
