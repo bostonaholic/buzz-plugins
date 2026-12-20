@@ -85,6 +85,18 @@ export function apply(ctx) {
   const history = new Map(), listeners = new Set(), overlays = new Set();
   let state, pending, dismiss, unregister, toolbarTitle, disposed = false;
   const subscribe = fn => { listeners.add(fn); return () => listeners.delete(fn); };
+  let header = {};
+  const cardState = {
+    snapshot: () => header,
+    subscribe(listener) {
+      let last = header;
+      return subscribe(() => {
+        if (last === header) return;
+        last = header;
+        listener();
+      });
+    },
+  };
   const useModel = () => useSyncExternalStore(subscribe, () => state);
   const emit = () => listeners.forEach(fn => fn());
   const storageKey = viewer => "bostonaholic.community-switcher.v1." + viewer;
@@ -109,6 +121,8 @@ export function apply(ctx) {
     }
     const switched = reset || next.active?.id !== state?.active?.id;
     state = next;
+    const metadata = next.active && next.active.label + (next.active.keycap ? " · " + next.active.keycap : "");
+    if (header.metadata !== metadata) header = { metadata };
     if (switched) {
       pending = undefined;
       closeAll();
@@ -117,8 +131,7 @@ export function apply(ctx) {
     }
     if (pending && !next.rows.some(row => row.id === pending.id)) pending = undefined;
     if (next.changed && next.pref.checked) {
-      const { label, keycap } = next.active;
-      notify("Switched to " + label + (keycap ? " · " + keycap : ""), "success");
+      notify("Switched to " + metadata, "success");
     }
     const title = "Switch community" + (next.active ? ", current " + next.active.label : "");
     if (toolbar?.register && title !== toolbarTitle) {
@@ -255,6 +268,7 @@ export function apply(ctx) {
       disposed = true;
       pending = undefined;
       off();
+      listeners.clear();
       closeAll();
       unregister?.();
       dismiss?.();
@@ -262,7 +276,7 @@ export function apply(ctx) {
     };
   });
   sidebar?.registerCard?.({ id: "communities", title: "Communities", component: Sidebar,
-    ...(sidebar.cardLifecycle === true && { collapsible: false }) });
+    ...(sidebar.cardLifecycle === true && { state: cardState }) });
   ctx.pages.registerQuickView({ id: "switch", title: "Switch community", component: Palette });
   ctx.shortcuts.register({ id: "switch", title: "Switch community", binding: { mod: true, shift: true, key: "d" },
     allowInEditable: true, run: () => ctx.pages.openQuickView("switch") });

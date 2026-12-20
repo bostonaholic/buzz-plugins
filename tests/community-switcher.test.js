@@ -51,7 +51,7 @@ async function open(t, legacy = false) {
 test("all surfaces share slots, current no-op, keyboard focus, wrap and outside dismissal", async t => {
   const p = await open(t);
   assert.deepEqual(inject,["react","communityReader","navigation","pages","shortcuts","settingsCards"]);
-  assert.deepEqual(await p.evaluate(() => [Object.keys(registry).sort(),registry.side.collapsible,
+  assert.deepEqual(await p.evaluate(() => [Object.keys(registry).sort(),"collapsible" in registry.side,
     registry.switch.binding,registry.previous.allowInEditable]),[["palette","previous","settings","side","switch","toolbar"],false,
     {mod:true,shift:true,key:"d"},false]);
   const rows = p.locator("aside button");
@@ -124,7 +124,7 @@ test("native switches close overlays, update numbering and history, dismiss prio
 });
 test("legacy services, loading, unavailable, empty and one membership", async t => {
   const p = await open(t,true);
-  assert.deepEqual(await p.evaluate(() => ["toolbar" in registry,"collapsible" in registry.side]),[false,false]);
+  assert.deepEqual(await p.evaluate(() => ["toolbar" in registry,"collapsible" in registry.side,"state" in registry.side]),[false,false,false]);
   for (const status of ["loading","unavailable"]) {
     await p.evaluate(status => update({status}), status);
     assert.equal(await p.locator("aside button").count(),0);
@@ -217,4 +217,41 @@ test("search placeholder meets 4.5:1 contrast in both themes", async t => {
     t.diagnostic(theme + " contrast " + ratio.toFixed(2));
     assert.ok(ratio >= 4.5);
   }
+});
+
+test("collapsed header follows selection and order until unsubscribe or unload", async t => {
+  const p = await open(t);
+  const initial = await p.evaluate(() => {
+    window.collapsed = true;
+    const source = registry.side.state;
+    const first = source.snapshot();
+    window.changes = [];
+    window.stopHeader = source.subscribe(() => changes.push(source.snapshot().metadata));
+    update({});
+    return [first === source.snapshot(), first.metadata, changes.length];
+  });
+  const mod = await p.evaluate(() => /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? "⌘" : "Ctrl+");
+  assert.deepEqual(initial,[true,"Northstar · " + mod + "1",0]);
+  assert.equal(await p.locator("aside button").count(),0);
+  await p.keyboard.press("Control+2");
+  assert.equal(await p.locator("[data-card-metadata]").innerText(),"Fieldwork · " + mod + "2");
+  const observed = await p.evaluate(() => {
+    const [first, second, ...rest] = data.memberships;
+    update({memberships:[second, first, ...rest]});
+    update({selected:null});
+    update({selected:data.memberships[9].id});
+    update({status:"loading"});
+    update({status:"ready"});
+    update({status:"unavailable"});
+    update({status:"ready"});
+    update({viewer:undefined});
+    stopHeader();
+    update({viewer:"first"});
+    registry.side.state.subscribe(() => changes.push("late"));
+    unload();
+    update({selected:null});
+    return changes;
+  });
+  assert.deepEqual(observed,["Fieldwork · " + mod + "2","Fieldwork · " + mod + "1",
+    "Personal space","Team 10",undefined,"Team 10",undefined,"Team 10",undefined]);
 });
