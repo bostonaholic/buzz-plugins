@@ -21,6 +21,13 @@ h4{margin:12px 8px;color:var(--text-subtle)} kbd{font:12px system-ui;box-shadow:
 .popup{right:12px;top:46px;padding:6px}
 [role=dialog]{top:16vh;left:50%;transform:translateX(-50%);width:min(510px,92vw);padding:8px;box-sizing:border-box}
 output{bottom:36px;left:50%;transform:translateX(-50%);padding:12px 18px;white-space:nowrap}
+.shell-body{padding:6px;background:var(--side)}
+.shell-body>div,.shell-content{display:flex;height:calc(100vh - 60px);min-width:0}
+.shell-content{position:relative;flex:1}
+aside{min-height:0;overflow:auto;background:var(--surface-inset);border-radius:16px}
+:root{--surface-inset:#fff;--border-standard:#ccd0d8;--surface-sidebar-selected:#bcfa69}
+:root.dark{--surface-inset:#272931;--border-standard:#595d66;--surface-sidebar-selected:#404653}
+aside [aria-current] kbd{background:white;color:black}
 main{position:absolute;left:252px;top:70px;right:32px}
 @media(max-width:660px){main{display:none}}
 `;
@@ -44,16 +51,26 @@ function show(name) {
   surface = name;
   render();
 }
+function Card({ side }) {
+  const snapshot = React.useSyncExternalStore(side.state?.subscribe ?? (() => () => {}),
+    side.state?.snapshot ?? (() => null));
+  if (snapshot?.hidden) return null;
+  return h("div", { "data-sidebar-card": "" },
+    window.collapsed ? h("details", null,
+      h("summary", { "aria-controls":"community-body" }, side.title,
+        h("span", { "data-card-metadata": true }, snapshot?.metadata))) : h("h4", null, side.title),
+    h("div", { id:"community-body", hidden:window.collapsed, inert:window.collapsed }, h(side.component)));
+}
 function Host() {
   const { toolbar, side, palette, settings } = registry;
   const active = data.memberships.find(row => row.id === data.selected)?.name ?? "Personal space";
   return h(React.Fragment, null,
     h("header", null, h("strong", null, "Buzz   /   " + active),
       toolbar && h("button", { id:"trigger", "aria-label": toolbar.title, onClick: () => show("popup") }, toolbar.icon)),
-    side && h("aside", null, h("h4", null, side.title,
-      window.collapsed && h("span", { "data-card-metadata": true }, side.state?.snapshot().metadata)),
-      !window.collapsed && h(side.component), h("h4", null, "Channels")),
-    window.demo && h(window.demo, { active }),
+    h("div", { className:"shell-body" }, h("div", null,
+      h("div", { className:"shell-content", key:window.shellKey },
+        h("aside", { id:"shell-navigation" }, side && h(Card, { side }), h("h4", null, "Channels")),
+        window.demo && h(window.demo, { active })))),
     surface === "settings" && h(settings.component),
     surface === "popup" && toolbar && h("div", { className:"popup" }, h(toolbar.content, { close })),
     surface === "palette" && h("div", { role:"dialog" }, h(palette.component, { close })));

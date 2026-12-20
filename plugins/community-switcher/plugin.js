@@ -36,13 +36,28 @@ export function destinations(memberships, apple) {
   return [{ id: null, label: "Personal space", address: "", keycap: "" }, ...rows];
 }
 
-export function preference(raw) {
-  if (raw == null) return { checked: true };
+const globe = "M15 8a7 7 0 1 1-14 0 7 7 0 1 1 14 0M1 8h14M8 1Q2 8 8 15Q14 8 8 1";
+
+function imageSource(value) {
+  if (typeof value !== "string") return;
   try {
-    const checked = JSON.parse(raw);
-    if (typeof checked === "boolean") return { checked };
-  } catch { /* Invalid data uses the default until the next write. */ }
-  return { checked: true, feedback: "Preference not saved" };
+    const url = new URL(value);
+    if ((url.protocol === "https:" && !url.username && !url.password) ||
+        url.protocol === "blob:" || /^data:image\//i.test(value)) return url.href;
+  } catch { /* Keep initials for invalid addresses. */ }
+}
+
+export function preference(raw) {
+  const defaults = { checked:true, rail:true };
+  if (raw == null) return defaults;
+  try {
+    const value = JSON.parse(raw);
+    if (typeof value === "boolean") return { checked:value, rail:true };
+    if (typeof value?.checked === "boolean") defaults.checked = value.checked;
+    if (typeof value?.rail === "boolean") defaults.rail = value.rail;
+    if (typeof value?.checked === "boolean" && typeof value?.rail === "boolean") return defaults;
+  } catch { /* Invalid data uses the defaults until the next write. */ }
+  return { ...defaults, feedback:"Preference not saved" };
 }
 
 export function transition(last, snapshot, previous, apple) {
@@ -58,6 +73,27 @@ export function transition(last, snapshot, previous, apple) {
 }
 
 const styles = `
+.csw-side .csw-row[aria-current] kbd { background:transparent; color:inherit; box-shadow:none; white-space:nowrap }
+.csw-rail { flex:0 0 56px; display:flex; flex-direction:column; align-items:center; align-self:stretch; gap:4px;
+  min-height:0; box-sizing:border-box; margin-inline-end:4px; padding:8px 0; border-radius:16px; background:var(--surface-inset) }
+.csw-tiles { flex:1; width:100%; overflow-y:auto; overflow-x:hidden; scrollbar-width:none; padding:2px 0 }
+.csw-tiles::-webkit-scrollbar { display:none }
+.csw-rail button { position:relative; display:flex; flex:none; align-items:center; justify-content:center; gap:2px;
+  flex-direction:column; width:36px; height:36px; border:0; padding:0; background:transparent; color:var(--text-standard);
+  cursor:pointer; border-radius:var(--radius-icon-button,8px); box-sizing:border-box }
+.csw-tiles button { margin:0 auto 4px; width:48px; height:44px; border-radius:var(--radius-row,8px) }
+.csw-tiles button:has(small) { height:58px; padding:4px 0 2px }
+.csw-tiles small { font:600 12px/14px system-ui; font-variant-numeric:tabular-nums; color:inherit }
+.csw-tiles hr { width:24px; border:0; height:1px; margin:4px auto; background:var(--border-standard) }
+.csw-rail button[aria-current] { background:var(--surface-sidebar-selected); color:var(--text-sidebar-selected) }
+.csw-rail button[aria-current]::before { content:""; position:absolute; top:12px; left:1px; width:3px; height:20px; background:currentColor; border-radius:4px }
+.csw-rail button:not([aria-current]):hover { background:var(--affordance-sidebar-hover); color:var(--text-sidebar-hover) }
+.csw-rail button:focus-visible { outline:2px solid var(--border-focus); outline-offset:1px }
+.csw-art { display:grid; place-items:center; width:36px; height:36px; position:relative; font:600 14px system-ui }
+.csw-art img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; border-radius:var(--radius-chip,9px) }
+.csw-rail svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round }
+@media (max-width:639px) { .csw-rail { display:none } }
+
 .csw-row { display:flex; align-items:center; gap:6px; width:100%; height:28px; padding:2px 6px 2px 8px;
   box-sizing:border-box; border:none; border-radius:var(--radius-row,6px); background:transparent;
   color:var(--text-standard); font:inherit; text-align:left; cursor:pointer }
@@ -108,6 +144,121 @@ export function apply(ctx) {
     dismiss?.();
     dismiss = ui.toast?.({ message, tone });
   }
+  const wide = matchMedia("(min-width: 640px)");
+  const rail = document.createElement("nav");
+  rail.className = "csw-rail";
+  rail.setAttribute("aria-label", "Communities");
+  const tiles = rail.appendChild(document.createElement("div"));
+  tiles.className = "csw-tiles";
+  const observer = new MutationObserver(layoutChanged);
+  let rendered, focusFrame;
+
+  function drawing(path) {
+    const ns = "http://www.w3.org/2000/svg";
+    const icon = document.createElementNS(ns, "svg");
+    icon.setAttribute("viewBox", "0 0 16 16");
+    icon.setAttribute("aria-hidden", "true");
+    icon.appendChild(document.createElementNS(ns, "path")).setAttribute("d", path);
+    return icon;
+  }
+  function control(title, action) {
+    const node = document.createElement("button");
+    node.type = "button";
+    node.title = title;
+    node.setAttribute("aria-label", title);
+    node.onclick = action;
+    return node;
+  }
+  const find = control("Find a community (" + (apple ? "⌘⇧D" : "Ctrl+Shift+D") + ")", () => ctx.pages.openQuickView("switch"));
+  find.append(drawing("M11 6.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 1 1 9 0M10 10l4 4"));
+  const dock = control("Use sidebar card", () => {
+    const viewer = state.viewer;
+    save(viewer, { rail: false });
+    focusFrame = requestAnimationFrame(() => {
+      if (viewer !== state.viewer || rail.isConnected || document.activeElement !== document.body) return;
+      const side = document.querySelector(".csw-side");
+      const row = side?.querySelector("[aria-current]");
+      const heading = side?.closest("[data-sidebar-card]")?.querySelector("summary");
+      for (const target of [row, heading, document.getElementById("main-content")]) {
+        if (!target?.getClientRects().length || target.closest("[inert]")) continue;
+        target.focus();
+        if (document.activeElement === target) break;
+      }
+    });
+  });
+  dock.append(drawing("M2 2h12v12H2zM6 2v12M9 6l2 2-2 2"));
+  rail.append(find, dock);
+
+  function tile(row) {
+    const { id, label, address, keycap, slot, icon } = row;
+    const title = label + (address ? " — " + address : "") + (keycap ? " · " + keycap : "");
+    const node = control(title, () => choose(state.rows.find(item => item.id === id)));
+    node.setAttribute("aria-label", "Switch to " + title);
+    const art = node.appendChild(document.createElement("span"));
+    art.className = "csw-art";
+    if (id === null) art.append(drawing(globe));
+    else {
+      art.textContent = label.split(/\s+/).slice(0,2).map(word => Array.from(word)[0]).join("").toUpperCase();
+      const src = imageSource(icon);
+      if (src) {
+        const image = document.createElement("img");
+        image.alt = "";
+        image.referrerPolicy = "no-referrer";
+        image.onload = () => art.replaceChildren(image);
+        image.onerror = () => image.remove();
+        image.src = src;
+      }
+    }
+    if (slot) node.appendChild(document.createElement("small")).textContent = slot;
+    return node;
+  }
+
+  function paint() {
+    const { rows, active } = state;
+    if (rendered === state) return;
+    const previous = rendered?.rows;
+    const buttons = [...tiles.querySelectorAll("button")];
+    if (!previous || previous.length !== rows.length || rows.some((row, i) =>
+      row.id !== previous[i].id || row.label !== previous[i].label || row.icon !== previous[i].icon)) {
+      const focused = previous?.[buttons.indexOf(document.activeElement)];
+      tiles.replaceChildren(...rows.map(tile));
+      tiles.firstChild.after(document.createElement("hr"));
+      if (focused) (tiles.querySelectorAll("button")[rows.findIndex(row => row.id === focused.id)] ?? find).focus();
+    }
+    const current = rows.indexOf(active);
+    tiles.querySelectorAll("button").forEach((node, i) => {
+      if (i === current) node.setAttribute("aria-current", "true");
+      else node.removeAttribute("aria-current");
+      if (i === current && (rendered?.active?.id !== active.id || previous?.[i]?.id !== active.id)) node.scrollIntoView({ block: "nearest" });
+    });
+    rendered = state;
+  }
+
+  function syncRail() {
+    observer.disconnect();
+    const enabled = !disposed && sidebar?.cardLifecycle === true && wide.matches && state.pref?.rail;
+    const content = enabled && document.querySelector(".shell-body > div > .shell-content");
+    if (content) {
+      if (rail.nextElementSibling !== content) content.parentNode.insertBefore(rail, content);
+      paint();
+      // After discovery only watch the shell's ancestry, never message or tile updates.
+      for (let node = content.parentNode; node; node = node.parentElement) observer.observe(node, { childList:true });
+    } else {
+      rail.remove();
+      tiles.replaceChildren();
+      rendered = undefined;
+      if (enabled) observer.observe(document.documentElement, { childList:true, subtree:true });
+    }
+    const hidden = rail.isConnected;
+    const metadata = hidden || disposed ? undefined : state.metadata;
+    if (header.hidden !== hidden || header.metadata !== metadata) header = { hidden, metadata };
+  }
+  function layoutChanged() {
+    const before = header;
+    syncRail();
+    if (header !== before) emit();
+  }
+
   function refresh() {
     const snapshot = reader.snapshot();
     const next = transition(state, snapshot, history.get(snapshot.viewer), apple);
@@ -122,7 +273,8 @@ export function apply(ctx) {
     const switched = reset || next.active?.id !== state?.active?.id;
     state = next;
     const metadata = next.active && next.active.label + (next.active.keycap ? " · " + next.active.keycap : "");
-    if (header.metadata !== metadata) header = { metadata };
+    next.metadata = metadata;
+    syncRail();
     if (switched) {
       pending = undefined;
       closeAll();
@@ -172,8 +324,8 @@ export function apply(ctx) {
     return h("button", { type: "button", className: "csw-row", key: row.id ?? "personal", title,
       "aria-label": "Switch to " + title + (spoken ? ", " + spoken : ""), "aria-current": active || undefined,
       onClick: () => choose(row), ...props },
-    row.id === null ? svg("M15 8a7 7 0 1 1-14 0 7 7 0 1 1 14 0M1 8h14M8 1Q2 8 8 15Q14 8 8 1")
-      : ui.Avatar ? h(ui.Avatar, { src: icon, alt: "", fallback: label, shape: "squircle", size: "compact" })
+    row.id === null ? svg(globe)
+      : ui.Avatar ? h(ui.Avatar, { src: imageSource(icon), alt: "", fallback: label, shape: "squircle", size: "compact" })
         : h("span", null, Array.from(label)[0]),
     h("span", { className: "csw-name" }, label),
     active && h("span", null, "✓"),
@@ -238,36 +390,50 @@ export function apply(ctx) {
       !current && h("div", { role: "status" }, message || "No matches")),
       h("div", { className: "csw-foot" }, "↑↓ Move · Enter Switch · 1–9 Jump · Esc Close"));
   }
+  function save(viewer, patch) {
+    if (disposed || !viewer || viewer !== state.viewer) return;
+    const { checked, rail } = { ...state.pref, ...patch };
+    const pref = { checked, rail };
+    try { localStorage.setItem(storageKey(viewer), JSON.stringify(pref)); }
+    catch { pref.feedback = "Preference not saved"; }
+    state = { ...state, pref };
+    if (!checked) { dismiss?.(); dismiss = undefined; }
+    syncRail();
+    emit();
+  }
   function Settings() {
     const { viewer, pref, message } = useModel();
     if (!viewer) return h("div", null, message);
-    function onCheckedChange(checked) {
-      if (disposed || viewer !== state.viewer) return;
-      let feedback;
-      try { localStorage.setItem(storageKey(viewer), JSON.stringify(checked)); }
-      catch { feedback = "Preference not saved"; }
-      state = { ...state, pref: { checked, feedback } };
-      if (!checked) { dismiss?.(); dismiss = undefined; }
-      emit();
+    function toggle(field, label, description) {
+      const checked = pref[field];
+      const onCheckedChange = value => save(viewer, { [field]: value });
+      return ui.SwitchPreferenceRow ? h(ui.SwitchPreferenceRow, { label, description, checked, onCheckedChange })
+        : h("label", null, h("input", { type:"checkbox", checked, onChange:e => onCheckedChange(e.target.checked) }),
+          label, h("p", null, description));
     }
-    const label = "Show confirmation when switching communities";
-    const description = "Buzz defaults: " + (apple ? "⌘1–⌘9 and ⌘⇧[ / ⌘⇧]" : "Ctrl+1–Ctrl+9 and Ctrl+Shift+[ / ]") +
-      ". Change keys in Settings → Shortcuts. Badges show defaults.";
-    return ui.SwitchPreferenceRow ? h(ui.SwitchPreferenceRow, { label, description, ...pref, onCheckedChange })
-      : h("label", null, h("input", { type: "checkbox", checked: pref.checked, onChange: e => onCheckedChange(e.target.checked) }),
-        label, h("p", null, description), pref.feedback);
+    return h("div", null,
+      toggle("rail", "Show far-left community rail",
+        "Turn off for the collapsible sidebar card. Buzz Desktop falls back to the card on narrow windows or unsupported workspace layouts."),
+      toggle("checked", "Show confirmation when switching communities",
+        "Buzz defaults: " + (apple ? "⌘1–⌘9 and ⌘⇧[ / ⌘⇧]" : "Ctrl+1–Ctrl+9 and Ctrl+Shift+[ / ]") +
+        ". Change keys in Settings → Shortcuts. Badges show defaults."),
+      pref.feedback && h("p", { role:"alert" }, pref.feedback));
   }
 
   ctx.effect(() => {
     const style = document.createElement("style");
     style.textContent = styles;
     document.head.append(style);
+    wide.addEventListener("change", layoutChanged);
     const off = reader.subscribe(refresh);
     refresh();
     return () => {
       disposed = true;
       pending = undefined;
       off();
+      wide.removeEventListener("change", layoutChanged);
+      cancelAnimationFrame(focusFrame);
+      syncRail();
       listeners.clear();
       closeAll();
       unregister?.();

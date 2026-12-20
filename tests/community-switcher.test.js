@@ -32,20 +32,21 @@ test("silent baseline and reset, previous Personal, removed previous and reorder
   assert.equal(transition(c,{...snapshot,memberships:[]}).previous,undefined);
   assert.equal(transition(c,{...snapshot,viewer:"b"}).changed,false);
 });
-test("only boolean storage values count", () => {
-  assert.deepEqual(preference(null),{checked:true});
-  assert.deepEqual(preference("false"),{checked:false});
+test("legacy confirmation values enable the rail", () => {
+  assert.deepEqual(preference(null),{checked:true,rail:true});
+  assert.deepEqual(preference("false"),{checked:false,rail:true});
   for (const raw of ["{","null","1",'"false"']) assert.match(preference(raw).feedback,/not saved/);
 });
 
 let browser;
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser.close(); });
-async function open(t, legacy = false) {
+async function open(t, legacy = false, rail = false) {
   const page = await browser.newPage();
   const errors = [];
   t.after(async () => { await page.close(); assert.deepEqual(errors,[]); });
   await setup(page, errors, false, legacy);
+  if (!legacy && !rail) await page.getByRole("button", {name:"Use sidebar card"}).click();
   return page;
 }
 test("all surfaces share slots, current no-op, keyboard focus, wrap and outside dismissal", async t => {
@@ -124,6 +125,7 @@ test("native switches close overlays, update numbering and history, dismiss prio
 });
 test("legacy services, loading, unavailable, empty and one membership", async t => {
   const p = await open(t,true);
+  assert.equal(await p.locator(".csw-rail").count(),0);
   assert.deepEqual(await p.evaluate(() => ["toolbar" in registry,"collapsible" in registry.side,"state" in registry.side]),[false,false,false]);
   for (const status of ["loading","unavailable"]) {
     await p.evaluate(status => update({status}), status);
@@ -139,7 +141,7 @@ test("failures, cancellation, supersession, removal, viewer change, unload and r
   const p = await open(t);
   await p.evaluate(async () => {
     window.hold = true;
-    const click = () => document.querySelectorAll("aside button")[2].click();
+    const click = () => document.querySelectorAll("aside button, .csw-tiles button")[2].click();
     for (const status of ["cancelled","superseded","failed","reject"]) {
       click();
       const task = deferred.shift();
@@ -163,7 +165,7 @@ test("failures, cancellation, supersession, removal, viewer change, unload and r
 test("viewer isolation, preference reload, corrupt and denied writes", async t => {
   const p = await open(t);
   await p.evaluate(() => show("settings"));
-  const box = p.getByRole("checkbox");
+  const box = p.getByRole("checkbox", {name:/Show confirmation/});
   await box.click();
   await p.evaluate(async () => { update({selected:null}); unload(); await load(); show("settings"); });
   assert.equal(await box.isChecked(),false);
@@ -176,9 +178,9 @@ test("viewer isolation, preference reload, corrupt and denied writes", async t =
     update({viewer:"first"});
     Storage.prototype.setItem = () => { throw Error("quota"); };
   });
-  assert.match(await p.locator("label").innerText(),/not saved/);
+  assert.match(await p.getByRole("alert").innerText(),/not saved/);
   await box.click();
-  assert.match(await p.locator("label").innerText(),/not saved/);
+  assert.match(await p.getByRole("alert").innerText(),/not saved/);
 });
 test("220px card, compact viewport, long accessible names and unclipped keys in both themes", async t => {
   const p = await open(t);
@@ -232,7 +234,7 @@ test("collapsed header follows selection and order until unsubscribe or unload",
   });
   const mod = await p.evaluate(() => /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? "⌘" : "Ctrl+");
   assert.deepEqual(initial,[true,"Northstar · " + mod + "1",0]);
-  assert.equal(await p.locator("aside button").count(),0);
+  assert.equal(await p.locator("aside button:visible").count(),0);
   await p.keyboard.press("Control+2");
   assert.equal(await p.locator("[data-card-metadata]").innerText(),"Fieldwork · " + mod + "2");
   const observed = await p.evaluate(() => {
@@ -254,4 +256,148 @@ test("collapsed header follows selection and order until unsubscribe or unload",
   });
   assert.deepEqual(observed,["Fieldwork · " + mod + "2","Fieldwork · " + mod + "1",
     "Personal space","Team 10",undefined,"Team 10",undefined,"Team 10",undefined]);
+});
+
+test("rail precedes shell, guards images, switches from fresh rows and docks", async t => {
+  const p = await open(t,false,true);
+  const buttons = p.locator(".csw-tiles button");
+  assert.equal(await p.locator(".shell-body > div > nav.csw-rail + .shell-content").count(),1);
+  assert.equal(await p.locator("aside button").count(),0);
+  assert.equal(await buttons.count(),12);
+  assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(n => n.querySelector("small")?.textContent ?? "")),
+    ["","1","2","3","4","5","6","7","8","9","",""]);
+  await buttons.nth(1).locator("img").waitFor();
+  await p.evaluate(() => {
+    data.memberships[4].icon="javascript:void(0)";
+    data.memberships[5].icon="data:image/png;base64,AA==";
+    data.memberships[6].name="<b> No";
+    data.memberships[6].icon="data:text/html,invalid";
+    update({});
+    update({});
+  });
+  await p.waitForFunction(() => document.querySelectorAll(".csw-art img").length === 8);
+  assert.equal(await buttons.nth(5).locator("img").count(),0);
+  assert.equal(await buttons.nth(6).locator(".csw-art").innerText(),"T6");
+  assert.equal(await buttons.nth(7).locator("b,img").count(),0);
+  await buttons.nth(1).click();
+  await buttons.nth(2).click();
+  assert.equal(await buttons.nth(2).getAttribute("aria-current"),"true");
+  assert.match(await p.locator("output").innerText(),/Fieldwork · .*2/);
+  assert.deepEqual(await p.evaluate(() => [calls.length,notices.length,registry.side.state.snapshot().hidden]),[1,1,true]);
+  await p.getByRole("button",{name:/Find a community/}).click();
+  assert.equal(await p.getByRole("combobox").count(),1);
+  await p.keyboard.press("Escape");
+  await p.getByRole("button",{name:"Use sidebar card"}).click();
+  await p.locator("aside [aria-current]:focus").waitFor();
+  assert.equal(await p.evaluate(() => registry.side.state.snapshot().hidden),false);
+  assert.equal(await p.locator(".csw-rail").count(),0);
+});
+
+test("rail follows viewport, missing and replaced shell, loading and viewer settings", async t => {
+  const p = await open(t,false,true);
+  async function check(on) {
+    await p.locator(".csw-rail").waitFor({state:on ? "visible" : "detached"});
+    await p.locator(".csw-side").waitFor({state:on ? "detached" : "visible"});
+    assert.equal(await p.evaluate(() => registry.side.state.snapshot().hidden),on);
+  }
+  await p.setViewportSize({width:639,height:568});
+  await check(false);
+  await p.setViewportSize({width:640,height:568});
+  await check(true);
+  await p.evaluate(() => { window.shellKey = "new"; update({}); });
+  await check(true);
+  assert.equal(await p.locator(".csw-rail + .shell-content").count(),1);
+  await p.evaluate(() => {
+    window.wrapper = document.querySelector(".shell-content");
+    window.parentNodeForTest = wrapper.parentNode;
+    wrapper.remove();
+  });
+  await p.locator(".csw-rail").waitFor({state:"detached"});
+  assert.equal(await p.evaluate(() => registry.side.state.snapshot().hidden),false);
+  await p.evaluate(async () => { unload(); await load(); });
+  assert.equal(await p.evaluate(() => registry.side.state.snapshot().hidden),false);
+  await p.evaluate(() => parentNodeForTest.append(wrapper));
+  await check(true);
+  await p.evaluate(() => update({status:"loading"}));
+  await check(false);
+  await p.evaluate(() => { update({status:"ready"}); show("settings"); });
+  const toggle = p.getByRole("checkbox",{name:/far-left/});
+  await toggle.click();
+  await check(false);
+  await p.evaluate(async () => { unload(); await load(); show("settings"); });
+  await check(false);
+  await p.evaluate(() => update({viewer:"second"}));
+  await check(true);
+  await p.evaluate(() => update({viewer:"first"}));
+  await check(false);
+  await toggle.click();
+  await check(true);
+});
+
+test("unload disconnects shell observer, media query, reader and styles", async t => {
+  const p = await open(t,false,true);
+  const result = await p.evaluate(async () => {
+    unload();
+    const observed = new Set(), media = new Set();
+    const Original = MutationObserver;
+    window.MutationObserver = class extends Original {
+      observe(...args) { observed.add(this); super.observe(...args); }
+      disconnect() { observed.delete(this); super.disconnect(); }
+    };
+    const match = window.matchMedia.bind(window);
+    window.matchMedia = query => {
+      const m = match(query);
+      const add = m.addEventListener.bind(m), remove = m.removeEventListener.bind(m);
+      m.addEventListener = (type, fn) => { media.add(fn); add(type,fn); };
+      m.removeEventListener = (type, fn) => { media.delete(fn); remove(type,fn); };
+      return m;
+    };
+    const styles = document.querySelectorAll("style").length;
+    await load();
+    const card = registry.side.state;
+    const before = [observed.size,media.size,listeners.size,card.snapshot().hidden];
+    unload();
+    return [before,observed.size,media.size,listeners.size,card.snapshot().hidden,
+      document.querySelectorAll(".csw-rail").length,document.querySelectorAll("style").length-styles];
+  });
+  assert.deepEqual(result,[[1,1,1,true],0,0,0,false,0,0]);
+});
+
+test("rail captions and active card shortcut contrast in both themes", async t => {
+  const p = await open(t,false,true);
+  for (const theme of ["light","dark"]) {
+    await p.evaluate(theme => document.documentElement.className = theme,theme);
+    const ratios = await p.evaluate(() => {
+      function luminance(rgb) {
+        const [r,g,b] = rgb.match(/\d+/g).map(value => {
+          const c = Number(value) / 255;
+          return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126*r + 0.7152*g + 0.0722*b;
+      }
+      return [...document.querySelectorAll(".csw-rail small")].map(n => {
+        const a = luminance(getComputedStyle(n).color);
+        const b = luminance(getComputedStyle(n.closest("[aria-current]") || n.closest("nav")).backgroundColor);
+        return (Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);
+      });
+    });
+    assert.equal(ratios.length,9);
+    assert.ok(Math.min(...ratios) >= 4.5);
+    const selected = await p.locator(".csw-rail [aria-current]").evaluate(n =>
+      [getComputedStyle(n).color,getComputedStyle(n).backgroundColor]);
+    await p.getByRole("button",{name:"Use sidebar card"}).click();
+    assert.deepEqual(await p.locator("aside [aria-current] kbd").evaluate(k => [getComputedStyle(k).color,
+      getComputedStyle(k.parentNode).backgroundColor,getComputedStyle(k).backgroundColor,getComputedStyle(k).boxShadow]),
+      [...selected,"rgba(0, 0, 0, 0)","none"]);
+    await p.evaluate(() => show("settings"));
+    await p.getByRole("checkbox",{name:/far-left/}).click();
+  }
+});
+
+test("docking into a collapsed card focuses its visible heading", async t => {
+  const p = await open(t,false,true);
+  await p.evaluate(() => { window.collapsed = true; });
+  await p.getByRole("button",{name:"Use sidebar card"}).click();
+  assert.equal(await p.locator("#community-body[hidden][inert] [aria-current]").count(),1);
+  await p.locator('summary[aria-controls="community-body"]:focus').waitFor({state:"visible"});
 });

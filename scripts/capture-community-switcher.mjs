@@ -12,30 +12,35 @@ try {
   const page = await browser.newPage({ viewport:{ width:1280, height:800 } });
   const errors = [];
   await setup(page, errors, true);
-  const active = page.locator("aside [aria-current] .csw-name");
+  const active = page.locator(".csw-tiles [aria-current]");
   for (let i = 0; i < 390; i++) {
     await page.evaluate(frame => frameAt(frame), i);
-    if (i === 48) await page.locator("aside button").nth(2).click();
+    if (i === 60) await page.locator(".csw-tiles button").nth(2).click();
     if (i === 75) assert.equal(await page.locator("output").innerText(), "Switched to Fieldwork · ⌘2");
-    if (i === 110) await page.keyboard.press("Meta+3");
-    if (i === 170) await page.keyboard.press("Meta+Shift+d");
+    if (i === 120) await page.keyboard.press("Meta+3");
+    if (i === 180) await page.keyboard.press("Meta+Shift+d");
     if ([204,214,224].includes(i)) await page.keyboard.type("san"[(i-204)/10]);
-    if (i === 260) await page.keyboard.press("Enter");
-    if (i === 280) assert.equal(await active.innerText(), "Sandbox");
-    if (i === 320) await page.evaluate(() => run("previous"));
-    if (i === 350) assert.equal(await active.innerText(), "Loomhouse");
+    if (i === 270) await page.keyboard.press("Enter");
+    if (i === 280) assert.equal(await active.getAttribute("title").then(text => text.split(" — ")[0]), "Sandbox");
+    if (i === 330) await page.evaluate(() => run("previous"));
+    if (i === 350) assert.equal(await active.getAttribute("title").then(text => text.split(" — ")[0]), "Loomhouse");
     assert.deepEqual(errors, []);
     await page.screenshot({ path:join(directory, String(i).padStart(4,"0") + ".png") });
   }
   await page.evaluate(() => { document.querySelector("output")?.remove(); document.querySelector("#hint").remove(); });
   for (const theme of ["light","dark"]) {
     await page.evaluate(t => document.documentElement.className = t, theme);
-    for (const view of ["sidebar","palette","popup"]) {
+    for (const view of ["rail","palette","popup"]) {
       if (view === "palette") await page.keyboard.press("Meta+Shift+d");
       if (view === "popup") { await page.locator("#trigger").focus(); await page.keyboard.press("Enter"); }
       await page.screenshot({ path:join(directory, theme + "-" + view + ".png") });
       await page.keyboard.press("Escape");
     }
+  }
+  await page.getByRole("button", {name:"Use sidebar card"}).click();
+  for (const theme of ["light","dark"]) {
+    await page.evaluate(t => document.documentElement.className = t, theme);
+    await page.screenshot({ path:join(directory, theme + "-sidebar.png") });
   }
   assert.deepEqual(errors, []);
 } finally { await browser.close(); }

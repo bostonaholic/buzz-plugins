@@ -29,16 +29,24 @@ const hint = document.body.appendChild(document.createElement("div"));
 hint.id = "hint";
 const pointer = document.body.appendChild(document.createElement("div"));
 pointer.id = "pointer";
-pointer.innerHTML = '<svg width="24" height="29" viewBox="0 0 24 29"><path stroke="white" stroke-width="2" fill="#14171c" d="M2 2L2 24L8 18L13 28L18 25L13 16L22 16Z"/></svg>';
+const ns = "http://www.w3.org/2000/svg";
+const cursor = pointer.appendChild(document.createElementNS(ns, "svg"));
+cursor.setAttribute("width","24");
+cursor.setAttribute("height","29");
+const path = cursor.appendChild(document.createElementNS(ns, "path"));
+path.setAttribute("stroke","white");
+path.setAttribute("stroke-width","2");
+path.setAttribute("fill","#14171c");
+path.setAttribute("d","M2 2L2 24L8 18L13 28L18 25L13 16L22 16Z");
 window.frameAt = i => {
-  const progress = Math.min(1, i / 46);
+  const progress = Math.min(1, i / 56);
   const ease = progress * progress * (3 - 2 * progress);
-  const row = document.querySelectorAll("aside button")[2].getBoundingClientRect();
-  pointer.style.left = (410 + (row.left + 72 - 410) * ease) + "px";
+  const row = document.querySelectorAll(".csw-tiles button")[2].getBoundingClientRect();
+  pointer.style.left = (410 + (row.left + 24 - 410) * ease) + "px";
   pointer.style.top = (410 + (row.top + 15 - 410) * ease) + "px";
-  pointer.hidden = i > 92;
-  hint.textContent = i < 48 ? "See each community’s shortcut" : i < 110 ? "Click a name to switch"
-    : i < 170 ? "⌘3   Switch by number" : i < 260 ? "⌘⇧D   Find a community"
-    : i < 320 ? "Enter   Open Sandbox" : "⌘Y   Return to Loomhouse";
-  if ([165, 318].includes(i)) document.querySelector("output")?.remove();
+  pointer.hidden = i > 62;
+  hint.textContent = i < 60 ? "See each community’s shortcut" : i < 120 ? "Click an icon to switch"
+    : i < 180 ? "⌘3   Switch by number" : i < 270 ? "⌘⇧D   Find a community"
+    : i < 330 ? "Enter   Open Sandbox" : "⌘Y   Return to Loomhouse";
+  if ([176, 328].includes(i)) document.querySelector("output")?.remove();
 };

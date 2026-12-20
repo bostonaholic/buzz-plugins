@@ -1,12 +1,18 @@
 # Community Switcher
 
-[![Fieldwork selected in the sidebar with its shortcut and confirmation](./demo-poster.png)](./demo.mp4)
+[![Fieldwork selected in the far-left rail with its shortcut and confirmation](./demo-poster.png)](./demo.mp4)
 
 [Watch the demo (mp4)](./demo.mp4)
 
-Open the Communities card in the Channels sidebar. The check marks your current
-community. The first nine communities show Buzz’s default shortcuts in switcher
-order. Personal space has no number. On Buzz 1.0.21 the toolbar also has a list.
+Click an icon in the far-left rail to switch communities. The vertical mark
+shows the active community. Numbers 1–9 follow Buzz’s default shortcut order.
+Personal space is the globe. Hover for the full name, address and shortcut.
+
+The rail uses Buzz Desktop’s workspace layout on 1.0.21. The collapsible
+Communities card in Channels takes its place on older versions, below 640px,
+or if the layout is unavailable. Select **Use sidebar card** at the bottom
+of the rail to keep the card. Restore the rail in Settings → Community Switcher.
+On 1.0.21 the card header shows the active name and the toolbar has a list.
 
 - Press ⌘⇧D to search by name or address. Move with ↑ and ↓, press Enter to
   switch or Escape to cancel. With an empty search, press 1–9 to jump.
@@ -18,11 +24,11 @@ Requires Buzz Desktop 1.0.19 or later. Add this folder in Settings → Plugins �
 Manage plugins → Add → Browse. Switching opens Channels. If a deployment uses
 a private alias instead of an address, use Buzz’s own switcher for that entry.
 
-The plugin reads joined communities and selection, displays their icons through
-Buzz and requests navigation. It registers sidebar, settings, shortcut and
+The plugin reads joined communities and selection, loads their icons and
+requests navigation. Rail icons can make HTTPS requests to image hosts. It registers sidebar, settings, shortcut and
 palette controls. It requests no extra host permissions. The previous destination
-stays in memory per viewer until unload. Only the confirmation setting is saved
-in local storage per viewer. Turn it off in Settings → Community Switcher.
+stays in memory per viewer until unload. Rail and confirmation settings are saved
+in local storage per viewer. Change them in Settings → Community Switcher.
 
 The demo runs this module with fictional data and simulated Buzz controls,
 navigation, keyboard dispatch, themes and notifications. From the repository
