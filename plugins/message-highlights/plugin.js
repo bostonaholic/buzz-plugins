@@ -1,6 +1,8 @@
 export const inject = ["react", "conversation", "panels", "navigation", "relay", "agents"];
 
 const registry = "bostonaholic-message-highlights";
+const underlineRegistry = registry + "-underline";
+const hoverRegistry = registry + "-hover";
 const namespace = "bostonaholic.message-highlights.store.v1";
 const codec = "buzz-1.0.19-dom-text-v1";
 const rowSelector = "[data-message-id]";
@@ -257,7 +259,39 @@ function textHit(range, x, y) {
 function quickMenu(options, entries, valid, edit, remove) {
   const interactive = excluded + ',a[href],[role=link],[tabindex]:not([tabindex="-1"]),[data-mention],[data-mention-id],.mention';
   let active, timer, menu, previous;
+  let hovered, motion, hoverFrame;
+  function clearHover() {
+    cancelAnimationFrame(hoverFrame);
+    motion = hoverFrame = undefined;
+    if (!hovered) return;
+    hovered = undefined;
+    CSS.highlights.delete(hoverRegistry);
+    document.documentElement.removeAttribute("data-bmh-hot");
+  }
+  function updateHover() {
+    hoverFrame = undefined;
+    const match = document.getSelection()?.isCollapsed && hit(motion);
+    motion = undefined;
+    if (!match || !live(match)) return clearHover();
+    if (match.range === hovered?.range) return;
+    const mark = new Highlight(match.range);
+    mark.priority = 1;
+    CSS.highlights.set(hoverRegistry, mark);
+    if (!hovered) document.documentElement.setAttribute("data-bmh-hot", "");
+    hovered = match;
+  }
+  document.addEventListener("pointermove", event => {
+    if (menu || event.pointerType === "touch" || event.buttons) return clearHover();
+    motion = event;
+    hoverFrame ??= requestAnimationFrame(updateHover);
+  }, { ...options, passive: true });
+  document.addEventListener("pointerleave", clearHover, { signal: options.signal });
+  window.addEventListener("pointerout", event => {
+    if (!event.relatedTarget) clearHover();
+  }, options);
+
   function reset(restore = false) {
+    clearHover();
     clearTimeout(timer);
     const target = previous;
     const closing = menu;
@@ -265,18 +299,23 @@ function quickMenu(options, entries, valid, edit, remove) {
     closing?.remove();
     if (restore && target?.isConnected) target.focus({ preventScroll: true });
   }
+  function live({ body, row, timeline, channel, record, text, range }) {
+    return !range.collapsed && body.isConnected && body.closest(rowSelector) === row &&
+      row?.dataset.messageId === record.messageId && row.closest(scroller) === timeline &&
+      timeline.dataset.channelTimeline === channel &&
+      (channel ? channel === record.channelId : timeline.closest("[data-thread-history-frame]")) &&
+      body.textContent === text && valid(record);
+  }
   function check() {
+    if (hovered && (!live(hovered) || !entries(hovered.body)?.some(entry => entry.record === hovered.record)))
+      clearHover();
     if (!active) return false;
-    const { body, row, timeline, channel, record, text } = active;
-    if (body.isConnected && body.closest(rowSelector) === row && row?.dataset.messageId === record.messageId &&
-        row.closest(scroller) === timeline && timeline.dataset.channelTimeline === channel &&
-        (channel ? channel === record.channelId : timeline.closest("[data-thread-history-frame]")) &&
-        body.textContent === text && valid(record)) return true;
+    if (live(active)) return true;
     reset();
     return false;
   }
   function hit(event) {
-    if (event.button || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    if ((event.type !== "pointermove" && event.button) || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
     const body = event.target.closest?.(anchorSelector);
     const matches = entries(body);
     if (!matches) return;
@@ -288,38 +327,54 @@ function quickMenu(options, entries, valid, edit, remove) {
       if (!rect) continue;
       const timeline = body.closest(scroller);
       if (timeline) return { body, row: body.closest(rowSelector), timeline,
-        channel: timeline.dataset.channelTimeline, record, text, rect, x, y };
+        channel: timeline.dataset.channelTimeline, record, text, range, rect, x, y };
     }
   }
   function open() {
     if (!check() || !document.getSelection()?.isCollapsed) return reset();
+    clearHover();
     const { rect, record } = active;
     menu = document.createElement("div");
     menu.className = "bmh-quick-menu";
     menu.setAttribute("role", "menu");
     menu.setAttribute("aria-label", "Highlight actions");
-    function action(label, run) {
+    function action(label, path, run) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "bmh-button";
       button.setAttribute("role", "menuitem");
-      button.textContent = label;
-      button.onclick = () => {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("aria-hidden", "true");
+      svg.setAttribute("focusable", "false");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      const shape = document.createElementNS(svg.namespaceURI, "path");
+      shape.setAttribute("d", path);
+      svg.append(shape);
+      button.append(svg, label);
+      button.onpointermove = event => {
+        if (event.pointerType === "touch") return;
+        menu.removeAttribute("data-bmh-keyboard");
+        if (button !== document.activeElement) focus(button);
+      };
+      button.onclick = event => {
         if (active?.record !== record || !check()) return;
         reset(run === remove);
-        run(record);
+        run(record, event.detail === 0);
       };
       menu.append(button);
       return button;
     }
-    const buttons = [action("Edit", edit), action("Remove", remove)];
+    const buttons = [
+      action("Edit", "M3 21l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L4 16zM14 6l4 4", edit),
+      action("Remove", "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7", remove),
+    ];
     function focus(button) {
       for (const item of buttons) item.tabIndex = item === button ? 0 : -1;
       button.focus({ preventScroll: true });
     }
     // WebKit does not focus buttons on click. Keep focus inside until activation.
     menu.onmousedown = event => {
-      if (event.button === 0 && buttons.includes(event.target)) event.preventDefault();
+      if (event.button === 0 && buttons.includes(event.target.closest("button"))) event.preventDefault();
     };
     menu.onkeydown = event => {
       if (event.key === "Tab") return;
@@ -327,6 +382,7 @@ function quickMenu(options, entries, valid, edit, remove) {
       if (event.key === "Escape") reset(true);
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
+        menu.setAttribute("data-bmh-keyboard", "");
         focus(buttons.find(button => button !== event.target));
       }
     };
@@ -363,6 +419,11 @@ function quickMenu(options, entries, valid, edit, remove) {
       if (name !== "blur" || event.target === window) reset();
     }, options);
   return { reset, check };
+}
+
+function clearPaint() {
+  globalThis.CSS?.highlights?.delete(registry);
+  globalThis.CSS?.highlights?.delete(underlineRegistry);
 }
 
 function paint(items, events, statuses, revisions, hits) {
@@ -408,7 +469,9 @@ function paint(items, events, statuses, revisions, hits) {
     const highlight = new Highlight(...ranges);
     highlight.priority = -1;
     CSS.highlights.set(registry, highlight);
-  } else globalThis.CSS?.highlights?.delete(registry);
+    // WebKit skips text decorations on negative-priority highlights.
+    CSS.highlights.set(underlineRegistry, new Highlight(...ranges));
+  } else clearPaint();
   return changed;
 }
 
@@ -508,24 +571,24 @@ export function apply(ctx) {
   const launchers = new Map(), mounted = new Map();
   const panelKey = context => JSON.stringify([context.scope, context.viewer, context.channelId]);
   const openTarget = "urn:bostonaholic-message-highlights:panel:" + crypto.randomUUID();
-  let hits = new WeakMap(), quick, pendingFocusId, focusTimer;
+  let hits = new WeakMap(), quick, pendingFocus, focusTimer;
   function shown(node) {
     return node && !node.closest("[hidden],[inert]") && node.getClientRects().length > 0;
   }
   function cancelFocus() {
     clearTimeout(focusTimer);
-    pendingFocusId = undefined;
+    pendingFocus = undefined;
   }
   function clearInteraction() {
     quick?.reset();
     hits = new WeakMap();
     cancelFocus();
   }
-  function edit(record) {
+  function edit(record, keyboard) {
     const id = panelKey({ scope: state.scope, viewer: state.viewer, channelId: record.channelId });
     const launcher = launchers.get(id);
     cancelFocus();
-    pendingFocusId = record.id;
+    pendingFocus = { id: record.id, keyboard };
     focusTimer = setTimeout(cancelFocus, 2000);
     if (shown(mounted.get(id)) || launcher?.pressed) return panels.notify();
     if (launcher?.available()) return launcher.toggle(record.channelId);
@@ -588,7 +651,7 @@ export function apply(ctx) {
     dismiss?.();
     fallback = undefined;
     statuses.clear();
-    globalThis.CSS?.highlights?.delete(registry);
+    clearPaint();
     const now = ctx.relay.snapshot();
     state = now.status === "ready" && now.scope && now.origin && now.viewer ? now : undefined;
     key = state && namespace + ":" + JSON.stringify([state.viewer, state.origin]);
@@ -699,7 +762,7 @@ export function apply(ctx) {
     }, options);
     const observer = new MutationObserver(changes => {
       quick.check();
-      if (pendingFocusId && changes.some(change =>
+      if (pendingFocus && changes.some(change =>
         change.attributeName === "hidden" || change.attributeName === "inert")) panels.notify();
       if (selection.get() || (items.length && changes.some(change =>
         change.target.parentElement?.closest(scroller) || change.target.matches?.(scroller) ||
@@ -722,7 +785,7 @@ export function apply(ctx) {
       cancelAnimationFrame(frame);
       selection.clear();
       dismiss?.();
-      globalThis.CSS?.highlights?.delete(registry);
+      clearPaint();
       style.remove();
     };
   });
@@ -968,19 +1031,21 @@ export function apply(ctx) {
       return () => { mounted.delete(id); };
     }, [id]);
     React.useLayoutEffect(() => {
-      if (!pendingFocusId || !shown(container.current) || !inScope(context) ||
-          !items.some(r => r.id === pendingFocusId && r.channelId === context.channelId)) return;
+      if (!pendingFocus || !shown(container.current) || !inScope(context) ||
+          !items.some(r => r.id === pendingFocus.id && r.channelId === context.channelId)) return;
       const row = [...container.current.querySelectorAll("[data-highlight-id]")]
-        .find(node => node.dataset.highlightId === pendingFocusId);
+        .find(node => node.dataset.highlightId === pendingFocus.id);
       if (!row) return setFilter("all");
       row.scrollIntoView({ block: "nearest" });
       // Buzz focuses its tab after the child panel's layout effects.
       const frame = requestAnimationFrame(() => {
-        if (pendingFocusId !== row.dataset.highlightId || !shown(row) || !inScope(context)) return;
+        if (pendingFocus?.id !== row.dataset.highlightId || !shown(row) || !inScope(context)) return;
+        const { keyboard } = pendingFocus;
         cancelFocus();
         const active = document.activeElement;
-        if (!active?.isContentEditable && !active?.matches("input, textarea, [role=textbox]"))
-          row.focus({ preventScroll: true });
+        if (active?.isContentEditable || active?.matches("input, textarea, [role=textbox]")) return;
+        row.toggleAttribute("data-bmh-keyboard", keyboard);
+        row.focus({ preventScroll: true });
       });
       return () => cancelAnimationFrame(frame);
     });
@@ -1069,6 +1134,16 @@ const styles = `
   background-color: light-dark(#ffe28a, #705319);
   color: light-dark(#362d13, #fff4cc);
 }
+::highlight(bostonaholic-message-highlights-underline) {
+  text-decoration: underline dotted light-dark(#765500, #ffdb78);
+}
+::highlight(bostonaholic-message-highlights-hover) {
+  background-color: light-dark(#ffca42, #886416);
+  color: light-dark(#362d13, #fff4cc);
+  text-decoration: underline solid light-dark(#765500, #ffdb78);
+}
+html[data-bmh-hot] [data-message-action-anchor],
+html[data-bmh-hot] [data-message-action-anchor] * { cursor: pointer !important; }
 .bmh {
   box-sizing: border-box; width: 100%; max-width: 44rem; margin-inline: auto;
   min-width: 0; height: 100%; overflow: auto; overflow-wrap: anywhere; user-select: text;
@@ -1081,10 +1156,17 @@ const styles = `
 .bmh-meta, .bmh h2 span { color: var(--text-subtle, light-dark(#545454, #ccc)); }
 .bmh-meta { font-size: .8125rem; line-height: 1.25rem; }
 .bmh strong { color: var(--text-standard, CanvasText); font-weight: 600; }
-.bmh ul { list-style: none; margin: 0; padding: 0; }
-.bmh li { padding: 16px 0; border-top: 1px solid var(--border-standard, #8885); }
+.bmh ul { list-style: none; margin: 0 -12px; padding: 0; display: grid; gap: 4px; }
+.bmh li { min-width: 0; padding: 12px; border-radius: 10px; }
+.bmh li:focus {
+  --bmh-accent: light-dark(#b47a00, #ffd35a);
+  outline: none; background: color-mix(in srgb, var(--bmh-accent) 10%, transparent);
+  box-shadow: inset 3px 0 var(--bmh-accent);
+}
+.bmh li:dir(rtl):focus { box-shadow: inset -3px 0 var(--bmh-accent); }
+.bmh li[data-bmh-keyboard]:focus-visible { outline: 2px solid var(--border-focus, currentColor); outline-offset: -2px; }
 .bmh blockquote {
-  margin: 10px 0 12px; padding-inline-start: 12px;
+  margin: 8px 0; padding-inline-start: 12px;
   border-inline-start: 3px solid light-dark(#b47a00, #ffd35a);
   white-space: pre-wrap; font-size: .9375rem; line-height: 1.5;
 }
@@ -1097,24 +1179,45 @@ const styles = `
 .bmh-button:hover, .bmh-button[data-variant=subtle] { background: var(--fill-subtle, #8882); }
 .bmh-button[aria-pressed=true] { border-color: currentColor; }
 .bmh-button:focus-visible { outline: 2px solid var(--border-focus, currentColor); outline-offset: 2px; }
-.bmh li:focus { outline: 2px solid var(--border-focus, currentColor); outline-offset: -2px; }
 .bmh-quick-menu {
-  position: fixed; z-index: 9999; box-sizing: border-box; min-width: min(144px, 100vw - 16px);
-  padding: 4px; border-radius: 8px; border: 1px solid var(--border-standard, #8885);
-  background: var(--bg-surface, Canvas); color: var(--text-standard, CanvasText);
+  --bmh-radius: var(--radius-container, 12px);
+  position: fixed; z-index: var(--layer-popover, 1100); box-sizing: border-box;
+  width: min(11.5rem, calc(100vw - 16px)); padding: 4px; border: 1px solid transparent;
+  border-radius: var(--bmh-radius); background: var(--surface-popover, Canvas);
+  color: var(--text-standard, CanvasText);
+  box-shadow: var(--shadow-popover, 0 0 0 1px #8884, 0 4px 16px #0003);
 }
-.bmh-quick-menu .bmh-button { display: block; width: 100%; text-align: left; }
-.bmh-quick-menu .bmh-button:focus { background: var(--fill-subtle, #8882); }
-.bmh-quick-menu .bmh-button:last-child { color: light-dark(#a12720, #ffb4ab); }
+.bmh-quick-menu .bmh-button {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px;
+  border: 0; border-radius: calc(var(--bmh-radius) - 5px); background: transparent;
+  outline-offset: -2px;
+}
+.bmh-quick-menu svg {
+  flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
+.bmh-quick-menu:not([data-bmh-keyboard]) .bmh-button:focus { outline: none; }
+.bmh-quick-menu .bmh-button:focus { background: var(--interaction-row-hover, #8882); }
+.bmh-quick-menu .bmh-button:last-child { color: var(--text-danger, light-dark(#a12720, #ffb4ab)); }
+.bmh-quick-menu .bmh-button:last-child:focus { background: var(--affordance-danger-hover, #e4454520); }
 .bmh-notice {
   position: fixed; inset-block-end: 16px; inset-inline-start: 16px; max-width: calc(100% - 32px);
   z-index: 9999; color: CanvasText; background: Canvas; padding: 12px; border: 1px solid; border-radius: 8px;
 }
 @media (pointer: coarse) { .bmh-button { min-height: 44px; } }
 @media (forced-colors: active) {
-  ::highlight(bostonaholic-message-highlights) { background-color: Mark; color: MarkText; text-decoration: underline double; }
+  ::highlight(bostonaholic-message-highlights) { background-color: Mark; color: MarkText; }
+  ::highlight(bostonaholic-message-highlights-underline) { text-decoration: underline dotted MarkText; }
+  ::highlight(bostonaholic-message-highlights-hover) {
+    background-color: Highlight; color: HighlightText; text-decoration: underline solid;
+  }
+  .bmh li:focus, .bmh li[data-bmh-keyboard]:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+  .bmh-quick-menu { border-color: CanvasText; box-shadow: none; }
   .bmh blockquote { border-color: CanvasText; }
+  .bmh header .bmh-button[aria-pressed=true] { text-decoration: underline; }
   .bmh-quick-menu .bmh-button:last-child { color: CanvasText; }
-  .bmh-quick-menu .bmh-button:focus { background: Highlight; color: HighlightText; }
+  .bmh-quick-menu .bmh-button:focus, .bmh-quick-menu .bmh-button:last-child:focus {
+    forced-color-adjust: none; background: Highlight; color: HighlightText;
+  }
 }
 `;

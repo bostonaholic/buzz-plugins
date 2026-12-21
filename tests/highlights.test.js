@@ -2,12 +2,12 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { buildSync } from "esbuild";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 
 const source = readFileSync("plugins/message-highlights/plugin.js", "utf8");
 const fixture = buildSync({ entryPoints: ["tests/fixture.js"], bundle: true, write: false }).outputFiles[0].text;
 let browser;
-before(async () => { browser = await chromium.launch(); });
+before(async () => { browser = await (process.env.BMH_BROWSER === "webkit" ? webkit : chromium).launch(); });
 after(async () => { await browser.close(); });
 
 async function pageFor(t) {
@@ -144,6 +144,7 @@ test("replacement and unmount do not delete, reload preserves only one range", a
     show();
   });
   await page.waitForFunction(() => !CSS.highlights.has(registry));
+  assert.equal(await page.evaluate(() => CSS.highlights.has(registry + "-underline")), false);
   assert.equal(await page.getByText("Message deleted").count(), 0);
   await page.evaluate(() => document.querySelector("section").append(row.cloneNode(true)));
   await page.waitForFunction(() => CSS.highlights.has(registry));
@@ -152,6 +153,7 @@ test("replacement and unmount do not delete, reload preserves only one range", a
     return [CSS.highlights.has(registry), CSS.highlights.has("buzz-message-highlight"),
       document.querySelectorAll("style").length, views];
   }), [false, true, 1, 0]);
+  assert.equal(await page.evaluate(() => CSS.highlights.has(registry + "-underline")), false);
   await page.evaluate(() => load());
   await page.waitForFunction(() => CSS.highlights.get(registry)?.size === 1);
   assert.deepEqual(await page.evaluate(() => [actions.length, views, document.querySelectorAll("style").length]), [2, 1, 2]);
@@ -697,17 +699,85 @@ test("message menu, tab, Solo launcher and empty states render accessible outlin
   assert.notEqual(await outline(page.getByRole("menuitem", { name: "Remove highlight" })), highlighter);
 });
 
-async function clickGarden(page) {
-  const point = await page.evaluate(() => {
+function gardenPoint(page) {
+  return page.evaluate(() => {
     const range = document.createRange();
     range.setStart(bodyText.querySelector("b").firstChild, 3);
     range.setEnd(bodyText.querySelector("b").firstChild, 9);
     const rect = range.getBoundingClientRect();
     return [rect.left + rect.width / 2, rect.top + rect.height / 2];
   });
-  await page.mouse.click(...point);
+}
+
+async function clickGarden(page) {
+  await page.mouse.click(...await gardenPoint(page));
   await page.getByRole("menu", { name: "Highlight actions" }).waitFor();
 }
+
+test("hover marks only the shortest painted text and clears the pointer without touching messages", async t => {
+  const page = await pageFor(t);
+  await saveGarden(page);
+  await page.evaluate(() => {
+    select(bodyText.querySelector("b").firstChild, 0, bodyText.querySelector("a").firstChild, 5);
+    activate();
+  });
+  await page.waitForFunction(() => CSS.highlights.get(registry).size === 2);
+  assert.deepEqual(await page.evaluate(() => {
+    const underline = CSS.highlights.get(registry + "-underline");
+    return [underline.priority, underline.size, [...underline].every(range => CSS.highlights.get(registry).has(range))];
+  }), [0, 2, true]);
+  const row = page.locator("[data-message-id]");
+  const original = await row.innerHTML();
+  const point = await gardenPoint(page);
+  const hover = async () => {
+    await page.mouse.move(...point);
+    await page.waitForFunction(() => CSS.highlights.has(registry + "-hover"));
+    assert.deepEqual(await page.evaluate(() => {
+      const mark = CSS.highlights.get(registry + "-hover");
+      return [mark.priority, ...Array.from(mark, String), getComputedStyle(bodyText.querySelector("b")).cursor];
+    }), [1, "garden", "pointer"]);
+    assert.equal(await row.innerHTML(), original);
+  };
+  const cleared = () => page.waitForFunction(() => !CSS.highlights.has(registry + "-hover") &&
+    !document.documentElement.hasAttribute("data-bmh-hot") && getComputedStyle(bodyText.querySelector("b")).cursor !== "pointer");
+  for (const leave of [
+    () => page.locator("a").hover(),
+    () => page.mouse.move(3, 3),
+    () => page.evaluate(() => window.dispatchEvent(new Event("blur"))),
+    () => page.evaluate(() => document.querySelector("section").dispatchEvent(new Event("scroll"))),
+    () => page.evaluate(() => getSelection().selectAllChildren(bodyText)),
+    () => page.evaluate(() => switchTo({ scope: "other" })),
+    () => page.evaluate(() => unload()),
+  ]) {
+    await page.evaluate(() => getSelection().removeAllRanges());
+    await page.waitForFunction(() => CSS.highlights.has(registry));
+    await hover();
+    await leave();
+    await cleared();
+  }
+  await page.mouse.move(3, 3);
+  await page.mouse.move(...point);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await cleared();
+});
+
+test("hover clears on pointer down and when a message is recycled", async t => {
+  const page = await pageFor(t);
+  await saveGarden(page);
+  const point = await gardenPoint(page);
+  await page.mouse.move(...point);
+  await page.waitForFunction(() => CSS.highlights.has(registry + "-hover"));
+  await page.mouse.down();
+  await page.waitForFunction(() => !CSS.highlights.has(registry + "-hover"));
+  await page.mouse.move(3, 3);
+  await page.mouse.up();
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await page.mouse.move(...point);
+  await page.waitForFunction(() => CSS.highlights.has(registry + "-hover"));
+  await page.evaluate(() => { bodyText.parentElement.dataset.messageId = "other"; });
+  await page.waitForFunction(() => !CSS.highlights.has(registry + "-hover") &&
+    !document.documentElement.hasAttribute("data-bmh-hot"));
+});
 
 test("Edit opens a DM launcher, reuses the panel and reveals a filtered highlight", async t => {
   const page = await pageFor(t);
@@ -722,6 +792,7 @@ test("Edit opens a DM launcher, reuses the panel and reveals a filtered highligh
     await page.locator("li:focus").waitFor();
     assert.equal(await page.locator("li:focus blockquote").textContent(), "garden");
     assert.equal(await page.evaluate(() => toggles), 1);
+    assert.equal(await page.locator("li:focus").evaluate(row => getComputedStyle(row).outlineWidth), "2px");
   }
   assert.equal(await page.locator("[data-message-action-anchor]").innerHTML(), original);
   assert.equal(await page.evaluate(() => CSS.highlights.get(registry).priority), -1);
@@ -732,8 +803,16 @@ test("Edit requests a matching panel when no launcher is mounted", async t => {
   await page.evaluate(() => { message.threadRootId = "root"; });
   await saveGarden(page);
   await clickGarden(page);
-  await page.getByRole("menuitem", { name: "Edit" }).click();
+  assert.equal(await page.locator('.bmh-quick-menu svg[aria-hidden="true"]').count(), 2);
+  await page.getByRole("menuitem", { name: "Remove" }).hover();
+  assert.equal(await page.locator(":focus").textContent(), "Remove");
+  assert.equal(await page.locator(":focus").evaluate(button => getComputedStyle(button).outlineStyle), "none");
+  await page.getByRole("menuitem", { name: "Edit" }).click({ position: { x: 20, y: 16 } });
   await page.locator("li:focus").waitFor();
+  assert.deepEqual(await page.locator("li:focus").evaluate(row => {
+    const style = getComputedStyle(row);
+    return [style.outlineStyle, style.boxShadow !== "none", style.paddingLeft];
+  }), ["none", true, "12px"]);
   assert.deepEqual(await page.evaluate(() => [
     requested.channelId, requested.rootId, panel.matches(requested.target), panel.matches("other"),
   ]), ["room&1", "root", true, false]);
@@ -776,7 +855,9 @@ test("link, double click, right click and drag retain native behavior", async t 
   const box = await bold.boundingBox();
   for (const gesture of [
     () => page.locator("a").click(),
+    ...["Meta", "Control", "Alt", "Shift"].map(key => () => bold.click({ modifiers: [key] })),
     () => bold.dblclick(),
+    () => bold.click({ clickCount: 3 }),
     () => bold.click({ button: "right" }),
     async () => {
       await page.mouse.move(box.x + 2, box.y + 5);

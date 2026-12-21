@@ -21,7 +21,8 @@ Browse. Review the code before enabling it. No build or host grants are needed.
 5. Choose **Remove** in the list or reselect the exact passage and choose
    **Remove highlight**. Use **Undo** to restore it.
 
-Click highlighted text in chat or a thread. **Edit** opens the Highlights
+A dotted underline marks highlighted text in chat and threads. Hover to see
+a solid underline and a pointer. Click for two actions. **Edit** opens the Highlights
 sidebar and focuses the saved passage. **Remove** deletes it immediately
 with **Undo**. Links keep their usual behavior. Use ↑ or ↓ to switch actions
 and Escape to dismiss the menu.
@@ -93,7 +94,9 @@ and can be absent after a restart or for other deletion types.
 
 Follow [repository setup](../../AGENTS.md), then run
 `npx playwright install chromium` before `npm test`. The tests load this exact
-file as a blob in Chromium with synthetic Buzz services and React. Set
+file as a blob in Chromium with synthetic Buzz services and React. To repeat
+in WebKit, run `npx playwright install webkit` and
+`BMH_BROWSER=webkit node --test tests/highlights.test.js`. Set
 `PREVIEW_DIR` to a directory outside the repository to capture previews.
 
 For live verification, add this folder through Browse. Test selection from a
