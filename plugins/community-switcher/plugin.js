@@ -33,7 +33,7 @@ export function destinations(memberships, apple) {
     if (!clashes.length) break;
     for (const row of clashes) row.label = row.address;
   }
-  return [{ id: null, label: "Personal space", address: "", keycap: "" }, ...rows];
+  return [{ id: null, label: "Personal space", address: "", slot: 0, keycap: apple ? "⌘⇧0" : "Ctrl+Shift+0" }, ...rows];
 }
 
 const globe = "M15 8a7 7 0 1 1-14 0 7 7 0 1 1 14 0M1 8h14M8 1Q2 8 8 15Q14 8 8 1";
@@ -189,11 +189,18 @@ export function apply(ctx) {
   dock.append(drawing("M2 2h12v12H2zM6 2v12M9 6l2 2-2 2"));
   rail.append(find, dock);
 
+  function rowLabels({ label, address, keycap, slot }) {
+    const name = address ? label + " — " + address : label;
+    const spoken = slot === undefined ? "" : (apple ? "Command " : "Control ") + (slot === 0 ? "Shift " : "") + slot;
+    return { title: name + (keycap ? " · " + keycap : ""), spoken,
+      aria: "Switch to " + name + (spoken ? ", " + spoken : "") };
+  }
+
   function tile(row) {
-    const { id, label, address, keycap, slot, icon } = row;
-    const title = label + (address ? " — " + address : "") + (keycap ? " · " + keycap : "");
+    const { id, label, slot, icon } = row;
+    const { title, aria } = rowLabels(row);
     const node = control(title, () => choose(state.rows.find(item => item.id === id)));
-    node.setAttribute("aria-label", "Switch to " + title);
+    node.setAttribute("aria-label", aria);
     const art = node.appendChild(document.createElement("span"));
     art.className = "csw-art";
     if (id === null) art.append(drawing(globe));
@@ -209,7 +216,7 @@ export function apply(ctx) {
         image.src = src;
       }
     }
-    if (slot) node.appendChild(document.createElement("small")).textContent = slot;
+    if (slot !== undefined) node.appendChild(document.createElement("small")).textContent = slot === 0 ? "⇧0" : slot;
     return node;
   }
 
@@ -317,12 +324,11 @@ export function apply(ctx) {
       strokeWidth: 1.5, strokeLinecap: "round", "aria-hidden": true }, h("path", { d }));
   }
   function button(row, props = {}) {
-    const { label, address, icon, keycap, slot } = row;
+    const { label, icon, keycap } = row;
     const active = row === state.active;
-    const spoken = slot ? (apple ? "Command " : "Control ") + slot : "";
-    const title = address ? label + " — " + address : label;
+    const { title, spoken, aria } = rowLabels(row);
     return h("button", { type: "button", className: "csw-row", key: row.id ?? "personal", title,
-      "aria-label": "Switch to " + title + (spoken ? ", " + spoken : ""), "aria-current": active || undefined,
+      "aria-label": aria, "aria-current": active || undefined,
       onClick: () => choose(row), ...props },
     row.id === null ? svg(globe)
       : ui.Avatar ? h(ui.Avatar, { src: imageSource(icon), alt: "", fallback: label, shape: "squircle", size: "compact" })
@@ -376,7 +382,7 @@ export function apply(ctx) {
     function keydown(e) {
       if (e.nativeEvent.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       if (move(e, index, matches.length, i => setCursor(matches[i].id))) return;
-      const row = e.key === "Enter" ? current : !query && rows.find(item => item.slot && String(item.slot) === e.key);
+      const row = e.key === "Enter" ? current : !query && rows.find(item => item.slot !== undefined && String(item.slot) === e.key);
       if (row) { e.preventDefault(); choose(row); }
     }
     const placeholder = "Find a community";
@@ -388,7 +394,7 @@ export function apply(ctx) {
         style: { height: 168 } },
       matches.map((row, i) => button(row, { role: "option", id: id + i, tabIndex: -1, "aria-selected": i === index })),
       !current && h("div", { role: "status" }, message || "No matches")),
-      h("div", { className: "csw-foot" }, "↑↓ Move · Enter Switch · 1–9 Jump · Esc Close"));
+      h("div", { className: "csw-foot" }, "↑↓ Move · Enter Switch · 0–9 Jump · Esc Close"));
   }
   function save(viewer, patch) {
     if (disposed || !viewer || viewer !== state.viewer) return;
@@ -446,6 +452,10 @@ export function apply(ctx) {
   ctx.pages.registerQuickView({ id: "switch", title: "Switch community", component: Palette });
   ctx.shortcuts.register({ id: "switch", title: "Switch community", binding: { mod: true, shift: true, key: "d" },
     allowInEditable: true, run: () => ctx.pages.openQuickView("switch") });
+  ctx.shortcuts.register({ id: "personal", title: "Switch to Personal space",
+    binding: [{ mod: true, shift: true, key: "0" }, { mod: true, shift: true, key: ")" }],
+    allowInEditable: true, when: () => Boolean(state.viewer),
+    run: () => choose(state.rows.find(row => row.id === null)) });
   ctx.shortcuts.register({ id: "previous", title: "Jump to previous community", binding: { mod: true, key: "y" },
     allowInEditable: false, when: () => state.previous !== undefined,
     run: () => choose(state.rows.find(row => row.id === state.previous)) });

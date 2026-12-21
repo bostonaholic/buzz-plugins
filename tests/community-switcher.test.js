@@ -53,13 +53,13 @@ test("all surfaces share slots, current no-op, keyboard focus, wrap and outside 
   const p = await open(t);
   assert.deepEqual(inject,["react","communityReader","navigation","pages","shortcuts","settingsCards"]);
   assert.deepEqual(await p.evaluate(() => [Object.keys(registry).sort(),"collapsible" in registry.side,
-    registry.switch.binding,registry.previous.allowInEditable]),[["palette","previous","settings","side","switch","toolbar"],false,
+    registry.switch.binding,registry.previous.allowInEditable]),[["palette","personal","previous","settings","side","switch","toolbar"],false,
     {mod:true,shift:true,key:"d"},false]);
   const rows = p.locator("aside button");
   const shape = loc => loc.evaluateAll(nodes => nodes.map(n => [n.title,n.getAttribute("aria-current"),n.querySelector("kbd")?.textContent]));
   const expected = await shape(rows);
   assert.equal(expected.length,12);
-  assert.equal(await p.locator("aside kbd").count(),9);
+  assert.equal(await p.locator("aside kbd").count(),10);
   await rows.nth(1).click();
   await p.keyboard.press("Control+Shift+d");
   assert.deepEqual(await shape(p.getByRole("option")),expected);
@@ -255,7 +255,7 @@ test("collapsed header follows selection and order until unsubscribe or unload",
     return changes;
   });
   assert.deepEqual(observed,["Fieldwork · " + mod + "2","Fieldwork · " + mod + "1",
-    "Personal space","Team 10",undefined,"Team 10",undefined,"Team 10",undefined]);
+    "Personal space · " + (mod === "⌘" ? "⌘⇧0" : "Ctrl+Shift+0"),"Team 10",undefined,"Team 10",undefined,"Team 10",undefined]);
 });
 
 test("rail precedes shell, guards images, switches from fresh rows and docks", async t => {
@@ -265,7 +265,7 @@ test("rail precedes shell, guards images, switches from fresh rows and docks", a
   assert.equal(await p.locator("aside button").count(),0);
   assert.equal(await buttons.count(),12);
   assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(n => n.querySelector("small")?.textContent ?? "")),
-    ["","1","2","3","4","5","6","7","8","9","",""]);
+    ["⇧0","1","2","3","4","5","6","7","8","9","",""]);
   await buttons.nth(1).locator("img").waitFor();
   await p.evaluate(() => {
     data.memberships[4].icon="javascript:void(0)";
@@ -381,7 +381,7 @@ test("rail captions and active card shortcut contrast in both themes", async t =
         return (Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);
       });
     });
-    assert.equal(ratios.length,9);
+    assert.equal(ratios.length,10);
     assert.ok(Math.min(...ratios) >= 4.5);
     const selected = await p.locator(".csw-rail [aria-current]").evaluate(n =>
       [getComputedStyle(n).color,getComputedStyle(n).backgroundColor]);
@@ -401,3 +401,65 @@ test("docking into a collapsed card focuses its visible heading", async t => {
   assert.equal(await p.locator("#community-body[hidden][inert] [aria-current]").count(),1);
   await p.locator('summary[aria-controls="community-body"]:focus').waitFor({state:"visible"});
 });
+
+test("Personal shortcut aliases, readiness, scope and active no-op", async t => {
+  const p = await open(t,false,true);
+  const result = await p.evaluate(() => {
+    const { title, binding, allowInEditable, when } = registry.personal;
+    const ready = [when()];
+    for (const patch of [{status:"loading"}, {status:"unavailable"}, {status:"ready",viewer:undefined}, {viewer:"first"}]) {
+      update(patch);
+      ready.push(when());
+      run("personal");
+    }
+    run("personal");
+    return { title, binding, allowInEditable, ready, calls, count:notices.length };
+  });
+  assert.deepEqual(result, {
+    title:"Switch to Personal space", allowInEditable:true, ready:[true,false,false,false,true],
+    binding:[{mod:true,shift:true,key:"0"},{mod:true,shift:true,key:")"}],
+    calls:[{version:1,kind:"page",pluginId:"buzz.channels",pageId:"channels",scope:null}], count:1,
+  });
+});
+
+for (const [platform, chord, spoken] of [["MacIntel","⌘⇧0","Command"],["Linux","Ctrl+Shift+0","Control"]]) {
+  test(platform + " Personal badge and zero jump across surfaces", async t => {
+    const p = await open(t,false,true);
+    await p.evaluate(async platform => {
+      unload();
+      Object.defineProperty(navigator,"platform",{value:platform});
+      await load();
+    }, platform);
+    const tile = p.locator(".csw-tiles button").first();
+    const title = "Personal space · " + chord;
+    const name = "Switch to Personal space, " + spoken + " Shift 0";
+    assert.equal(await tile.getAttribute("title"),title);
+    assert.equal(await tile.getAttribute("aria-label"),name);
+    assert.deepEqual(await tile.evaluate(n => {
+      const caption = n.querySelector("small");
+      return [n.offsetWidth,n.offsetHeight,caption.innerText,caption.offsetHeight,caption.scrollWidth <= n.clientWidth];
+    }),[48,58,"⇧0",14,true]);
+    await p.getByRole("button",{name:"Use sidebar card"}).click();
+    assert.equal(await p.locator("aside kbd").first().innerText(),chord);
+    await p.locator("#trigger").click();
+    assert.equal(await p.locator(".popup kbd").first().innerText(),chord);
+    await p.keyboard.press("Escape");
+    await p.evaluate(() => run("switch"));
+    const input = p.getByRole("combobox");
+    assert.equal(await p.getByRole("option",{name}).locator("kbd").innerText(),chord);
+    assert.match(await p.locator(".csw-foot").innerText(),/0–9 Jump/);
+    await input.dispatchEvent("keydown",{key:"0",isComposing:true});
+    await input.dispatchEvent("keydown",{key:"0",ctrlKey:true});
+    await input.fill("Team 1");
+    await input.press("0");
+    assert.equal(await input.inputValue(),"Team 10");
+    assert.equal(await p.getByRole("option").count(),1);
+    assert.equal(await p.evaluate(() => calls.length),0);
+    await input.fill("");
+    await input.press("0");
+    assert.equal(await p.getByRole("dialog").count(),0);
+    assert.equal(await p.locator("output").innerText(),"Switched to " + title);
+    assert.equal(await p.evaluate(() => registry.side.state.snapshot().metadata),title);
+    assert.deepEqual(await p.evaluate(() => calls.map(c => c.scope)),[null]);
+  });
+}

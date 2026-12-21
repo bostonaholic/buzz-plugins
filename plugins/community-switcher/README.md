@@ -6,7 +6,7 @@
 
 Click an icon in the far-left rail to switch communities. The vertical mark
 shows the active community. Numbers 1–9 follow Buzz’s default shortcut order.
-Personal space is the globe. Hover for the full name, address and shortcut.
+Personal space is the globe marked ⇧0. Hover for the full name, address and shortcut.
 
 The rail uses Buzz Desktop’s workspace layout on 1.0.21. The collapsible
 Communities card in Channels takes its place on older versions, below 640px,
@@ -15,7 +15,8 @@ of the rail to keep the card. Restore the rail in Settings → Community Switche
 On 1.0.21 the card header shows the active name and the toolbar has a list.
 
 - Press ⌘⇧D to search by name or address. Move with ↑ and ↓, press Enter to
-  switch or Escape to cancel. With an empty search, press 1–9 to jump.
+  switch or Escape to cancel. With an empty search, press 0–9 to jump.
+- Press ⌘⇧0 (Ctrl+Shift+0) for Personal space, or 0 in the empty palette.
 - Press ⌘Y outside a text field to return to the previous community.
 - Buzz handles ⌘1–⌘9 and ⌘⇧[ / ⌘⇧]. Use Ctrl instead of ⌘ on other platforms.
   Settings → Shortcuts lets you change bindings. Badges always show defaults.
