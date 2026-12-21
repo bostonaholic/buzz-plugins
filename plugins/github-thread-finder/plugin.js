@@ -48,14 +48,14 @@ function parse(input) {
   };
 }
 
-function evidence(text, query) {
-  let hit;
+function references(text) {
+  const refs = new Map();
   for (const m of text.matchAll(/(?:^|[\s(`"'<>[{|*])([^\s`"'<>\])}|*]+)/g)) {
     const ref = parse(m[1].replace(/[.,;:!?]+$/, ""));
-    if (ref?.key !== query.key) continue;
+    if (!ref) continue;
     const start = Math.max(0, m.index - 66);
-    hit = {
-      exact: !!query.route && ref.route === query.route,
+    const hit = refs.get(ref.key) ?? {
+      routes: new Set(),
       snippet:
         (start ? "…" : "") +
         text
@@ -63,9 +63,10 @@ function evidence(text, query) {
           .replace(/\s+/g, " ")
           .trim(),
     };
-    if (hit.exact) break;
+    hit.routes.add(ref.route);
+    refs.set(ref.key, hit);
   }
-  return hit;
+  return refs;
 }
 
 function rootOf(event) {
@@ -94,7 +95,7 @@ function author(event, session) {
 }
 
 // Verify a bounded batch from one channel, including deletions of edits.
-async function verify(session, channel, events, query, signal) {
+async function verify(session, channel, events, signal) {
   const ids = [...new Set(events.flatMap((e) => [e.id, rootOf(e)]).filter(Boolean))];
   async function overlays(targets, types) {
     const rows = await session.read([{ kinds: types, "#e": targets, limit: 500, consistency: "strong" }], {
@@ -155,14 +156,16 @@ async function verify(session, channel, events, query, signal) {
     const current = edit ?? e;
     const content = e.kind === 40002 ? body(current).content : current.content;
     if (typeof content !== "string") continue;
-    const hit = evidence(content, query);
-    if (!hit) continue;
+    const refs = references(content);
+    if (!refs.size) continue;
     const summary = aux
       .filter((a) => a.kind === 39005 && a.pubkey === session.relayAuthor && tag(a, "e") === (root || e.id))
       .sort(newest)[0];
     const counts = summary && body(summary);
     hits.push({
-      ...hit,
+      refs,
+      channel,
+      editId: edit?.id,
       id: e.id,
       created_at: e.created_at,
       root,
@@ -171,7 +174,7 @@ async function verify(session, channel, events, query, signal) {
       name: session.profiles.snapshot().get(who)?.name,
     });
   }
-  return { hits, incomplete: unknown.size > 0 };
+  return { hits, incomplete: unknown.size > 0, dependencies: ids.concat(edits.map((edit) => edit.id)) };
 }
 
 async function linkId(channel) {
@@ -242,32 +245,15 @@ async function readLinks(session, channels, signal, onLink) {
   }
 }
 
-async function find(session, query, signal) {
-  const list = session.channels.list();
-  const channels = list.channels.filter(available);
-  const missing = new Set();
-  if (
-    list.status !== "ready" ||
-    list.coverage === "partial" ||
-    list.channels.some((c) => c.channelType !== "system" && unresolved(c))
-  )
-    missing.add("channel list");
-  const groups = new Map();
-  function group(c, key = "") {
-    const id = c.id + ":" + (c.channelType === "solo" ? "" : key);
-    if (!groups.has(id)) groups.set(id, { id, c, hits: [] });
-    return groups.get(id);
-  }
-  for (const c of channels) {
-    const topic = evidence([c.name, c.about, c.description].join(" "), query);
-    if (topic) group(c).topic = topic;
-  }
+async function candidatesFor(session, query, signal, missing) {
   const candidates = new Map();
-  const { repo, host, n, base } = query;
-  const terms = [repo, repo.split("/")[1], host].map((word) => '"' + word + '" ' + n);
-  terms.push(base + "/pull/" + n, base + "/issues/" + n);
+  const { repo, host, n, base } = query ?? {};
+  const terms = query
+    ? [repo, repo.split("/")[1], host].map((word) => '"' + word + '" ' + n)
+    : ['"github.com"'];
+  if (query) terms.push(base + "/pull/" + n, base + "/issues/" + n);
   async function search(search) {
-    for (let page = 1; page <= 3; page++) {
+    for (let page = 1; page <= (query ? 3 : 1); page++) {
       signal.throwIfAborted();
       const rows = await session.read(
         [
@@ -275,7 +261,7 @@ async function find(session, query, signal) {
             kinds,
             search,
             search_mode: "fulltext",
-            limit: 50,
+            limit: query ? 50 : 200,
             ...(session.searchSort && { search_sort: "newest" }),
             ...(page > 1 && { page }),
           },
@@ -285,35 +271,44 @@ async function find(session, query, signal) {
       for (const e of rows) {
         if (kinds.includes(e.kind) && hex.test(e.id)) candidates.set(e.id, e);
       }
-      if (rows.length < 50) return;
+      if (!query || rows.length < 50) return;
     }
     missing.add("older messages");
   }
-  await Promise.all([
-    readLinks(session, channels, signal, (key, c, time) => {
-      if (key === query.key) group(c).link = time;
-    }).catch(() => missing.add("Solo links")),
-    ...terms.map((term) => search(term).catch(() => missing.add("message search"))),
-  ]);
-  const batches = new Map();
-  for (const e of candidates.values()) {
-    const id = tag(e, "h");
-    if (!id || !available(lookup(session, id))) continue;
-    if (!batches.has(id)) batches.set(id, []);
-    batches.get(id).push(e);
+
+  await Promise.all(terms.map((term) => search(term).catch(() => missing.add("message search"))));
+  return [...candidates.values()];
+}
+
+function ranked(index, query) {
+  const { session, topics, links, messages } = index;
+  const groups = new Map();
+  function group(c, key = "") {
+    const id = c.id + ":" + (c.channelType === "solo" ? "" : key);
+    if (!groups.has(id)) groups.set(id, { id, c, hits: [] });
+    return groups.get(id);
   }
-  for (const [id, events] of batches) {
-    for (let i = 0; i < events.length; i += 50) {
-      signal.throwIfAborted();
-      try {
-        const { hits, incomplete } = await verify(session, id, events.slice(i, i + 50), query, signal);
-        if (incomplete) missing.add("message history");
-        const c = lookup(session, id);
-        if (available(c)) for (const hit of hits) group(c, hit.root || hit.id).hits.push(hit);
-      } catch {
-        missing.add("message history");
-      }
-    }
+
+  for (const [id, refs] of topics) {
+    const topic = refs.get(query.key);
+    const c = lookup(session, id);
+    if (topic && available(c))
+      group(c).topic = { ...topic, exact: !!query.route && topic.routes.has(query.route) };
+  }
+  for (const [id, link] of links) {
+    const c = lookup(session, id);
+    if (link.key === query.key && available(c)) group(c).link = link.time;
+  }
+  for (const hit of messages.values()) {
+    const ref = hit.refs.get(query.key);
+    if (!ref) continue;
+    const c = lookup(session, hit.channel);
+    if (available(c))
+      group(c, hit.root || hit.id).hits.push({
+        ...hit,
+        snippet: ref.snippet,
+        exact: !!query.route && ref.routes.has(query.route),
+      });
   }
   const rows = [...groups.values()].filter((g) => available(lookup(session, g.c.id)));
   for (const g of rows) {
@@ -336,447 +331,427 @@ async function find(session, query, signal) {
       b.activity - a.activity ||
       compareIds(a, b),
   );
-  return { rows, warning: [...missing].sort().join(", ") };
+  return rows;
 }
 
 function destination(c) {
   return (c.channelType === "solo" ? "Solo · " : c.channelType === "dm" ? "DM · " : "#") + c.name;
 }
 
-export function apply(ctx) {
-  const { react: React, pages, relay, navigation } = ctx;
-  const { createElement: h, useState, useRef, useEffect } = React;
-  const ui = ctx.reflect.get("ui") ?? {};
-  const subscribers = new Set();
-  let version = 0,
-    hints = new Map(),
-    warming,
-    current = relay.snapshot(),
-    disposed = false;
-  let unsubscribe;
-  const searchListeners = new Set();
-  function warm() {
-    const { session, status, viewer, origin } = current;
-    if (disposed || status !== "ready" || !viewer || !origin || !session.snapshotRead) return;
-    const channels = session.channels.list().channels.filter(available);
-    const controller = (warming = new AbortController());
-    const next = new Map();
-    readLinks(session, channels, controller.signal, (key, c) => next.set(key, c.name)).then(
+function valid(p) {
+  if (!p || typeof p !== "object" || Array.isArray(p)) return false;
+  if ("ref" in p) return Object.keys(p).length === 1 && !!parse(p.ref);
+  return (
+    Object.keys(p).every((k) => ["c", "m", "t"].includes(k)) &&
+    typeof p.c === "string" &&
+    /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/.test(p.c) &&
+    (!("m" in p) || (typeof p.m === "string" && hex.test(p.m))) &&
+    (!("t" in p) || (!!p.m && typeof p.t === "string" && hex.test(p.t)))
+  );
+}
+
+function params(g) {
+  const hit = g.tier === 0 ? undefined : g.best;
+  const t = hit?.root || (g.thread && hit?.id);
+  return { c: g.c.id, ...(hit && { m: hit.id }), ...(t && { t }) };
+}
+
+function line(value) {
+  const text = value.replace(/\s+/g, " ").trim();
+  return text.length <= 200 ? text : text.slice(0, 199) + "…";
+}
+
+function rowId(prefix, key) {
+  if (prefix.length + key.length <= 200 && !/\s/.test(key)) return prefix + key;
+  let hash = 14695981039346656037n;
+  for (const b of new TextEncoder().encode(key))
+    hash = BigInt.asUintN(64, (hash ^ BigInt(b)) * 1099511628211n);
+  return prefix + hash.toString(16);
+}
+
+function target(scope, params) {
+  return { kind: "page", version: 1, pluginId, pageId: "jump", scope, route: { version: 1, params } };
+}
+
+function row(g, scope) {
+  const p = params(g);
+  const count = g.hits.length;
+  const tier = ["Linked PR", "Thread root", count + " matches", "Mention", "Channel topic"][g.tier];
+  const detail = [
+    tier,
+    count > 1 && g.tier !== 2 && count + " matches",
+    g.best?.name,
+    g.best?.snippet || g.topic?.snippet,
+  ];
+  return {
+    id: rowId(p.t ? "t:" : p.m ? "m:" : "c:", [p.c, p.m, p.t].filter(Boolean).join(":")),
+    label: line(destination(g.c) || g.c.id),
+    detail: line(detail.filter(Boolean).join(" · ")),
+    target: target(scope, p),
+  };
+}
+
+// Only startup, live updates and explicit navigation may read the relay.
+function createIndex(session, notify) {
+  const controller = new AbortController(),
+    { signal } = controller;
+  const messages = new Map(),
+    topics = new Map(),
+    links = new Map(),
+    searched = new Set(),
+    failures = new Map(),
+    missing = new Set();
+  const list = session.channels.list();
+  const channels = list.channels.filter(available);
+  if (list.status !== "ready" || list.coverage === "partial" || list.channels.some(unresolved))
+    missing.add("channel list");
+  for (const c of channels) topics.set(c.id, references([c.name, c.about, c.description].join(" ")));
+  const index = { session, messages, topics, links, searched, failures, missing, signal };
+  function changed() {
+    if (!signal.aborted) notify();
+  }
+  const verifying = new Set();
+  let linkRevision = 0;
+  async function update(events, errors, requestSignal = signal) {
+    const batches = new Map();
+    for (const e of events) {
+      const channel = tag(e, "h");
+      if (!channel || !available(lookup(session, channel)) || !kinds.includes(e.kind) || !hex.test(e.id))
+        continue;
+      if (!batches.has(channel)) batches.set(channel, []);
+      batches.get(channel).push(e);
+    }
+    for (const [channel, batch] of batches) {
+      for (let i = 0; i < batch.length; i += 50) {
+        requestSignal.throwIfAborted();
+        const part = batch.slice(i, i + 50);
+        // A deletion can target an edit whose ID we only learn during verification.
+        const touched = new Set();
+        verifying.add(touched);
+        try {
+          let result,
+            attempts = 0;
+          do {
+            if (++attempts > 3) throw Error("History changed during verification");
+            touched.clear();
+            result = await verify(session, channel, part, requestSignal);
+            if (signal.aborted || requestSignal.aborted) return;
+          } while (result.dependencies.some((id) => touched.has(id)));
+          const { hits, incomplete } = result;
+          if (incomplete) errors.add("message history");
+          for (const e of part) messages.delete(e.id);
+          for (const hit of hits) messages.set(hit.id, hit);
+          if (messages.size > 5000) {
+            while (messages.size > 5000) messages.delete(messages.keys().next().value);
+            searched.clear();
+            errors.add("index limit");
+          }
+        } catch {
+          errors.add("message history");
+        } finally {
+          verifying.delete(touched);
+        }
+      }
+    }
+  }
+  async function load(query, requestSignal) {
+    const errors = new Set();
+    const events = await candidatesFor(session, query, requestSignal, errors);
+    requestSignal.throwIfAborted();
+    await update(events, errors, requestSignal);
+    requestSignal.throwIfAborted();
+    if (!query) {
+      for (const error of errors) missing.add(error);
+    } else if (errors.size) {
+      if (failures.size >= 500) failures.delete(failures.keys().next().value);
+      failures.set(query.key, errors);
+      searched.delete(query.key);
+    } else {
+      failures.delete(query.key);
+      if (searched.size >= 500) searched.delete(searched.values().next().value);
+      searched.add(query.key);
+    }
+    changed();
+    return !errors.size;
+  }
+  index.load = load;
+  function refreshLinks() {
+    const request = ++linkRevision;
+    const fresh = new Map();
+    readLinks(session, channels, signal, (key, c, time) => fresh.set(c.id, { key, time })).then(
       () => {
-        if (controller.signal.aborted || !next.size) return;
-        hints = next;
-        for (const notify of searchListeners) notify();
+        if (signal.aborted || request !== linkRevision) return;
+        links.clear();
+        missing.delete("Solo links");
+        for (const [id, value] of fresh) links.set(id, value);
+        changed();
       },
       () => {
-        /* Hints are optional. Opening the page retries the lookup. */
+        if (signal.aborted || request !== linkRevision) return;
+        missing.add("Solo links");
+        changed();
       },
     );
   }
-  function clearHints() {
-    warming?.abort();
-    hints.clear();
-    for (const notify of searchListeners) notify();
+  async function incoming({ events }) {
+    if (signal.aborted) return;
+    const ids = new Set();
+    const additions = [];
+    let reloadLinks = false;
+    for (const e of events) {
+      if (kinds.includes(e.kind)) {
+        const text = e.kind === 40002 ? body(e).content : e.content;
+        if (typeof text === "string" && references(text).size) additions.push(e);
+      }
+      if ([40003, 5, 9005, 39005].includes(e.kind)) {
+        for (const [name, id] of e.tags) if (name === "e" && hex.test(id)) ids.add(id);
+      }
+      if (e.kind === 45010 && tag(e, "type") === "buzz.solo.pr") {
+        links.delete(tag(e, "h"));
+        reloadLinks = true;
+      }
+    }
+    if (reloadLinks) {
+      changed();
+      refreshLinks();
+    }
+    if (ids.size) {
+      for (const touched of verifying) for (const id of ids) touched.add(id);
+      for (const [id, hit] of messages) {
+        if (ids.has(id) || ids.has(hit.root) || ids.has(hit.editId)) {
+          messages.delete(id);
+          ids.add(id);
+        }
+      }
+      changed();
+    }
+    try {
+      const targets = [...ids];
+      for (let i = 0; i < targets.length; i += 100) {
+        const originals = await session.read([{ kinds, ids: targets.slice(i, i + 100), limit: 100 }], {
+          signal,
+          fresh: true,
+        });
+        additions.push(...originals);
+      }
+      if (additions.length) {
+        const errors = new Set();
+        await update(additions, errors);
+        if (errors.size) searched.clear();
+        for (const error of errors) missing.add(error);
+      }
+    } catch {
+      searched.clear();
+      missing.add("message history");
+    }
+    if (ids.size || additions.length) changed();
   }
-  function reset(clear = true) {
-    version++;
-    if (clear) clearHints();
-    for (const notify of subscribers) notify();
+  // Full live batches include edits and deletions. Preview-only incoming messages
+  // need an exact read before they can enter the same verification path.
+  const stop = session.subscribeLive
+    ? session.subscribeLive(incoming)
+    : session.subscribeIncoming?.(async (batch) => {
+        const ids = batch.filter((m) => references(m.previewContent).size).map((m) => m.messageId);
+        if (!ids.length || signal.aborted) return;
+        try {
+          const events = await session.read([{ kinds, ids, limit: ids.length }], { signal, fresh: true });
+          await incoming({ events });
+        } catch {
+          searched.clear();
+          missing.add("message history");
+          changed();
+        }
+      });
+  index.dispose = () => {
+    controller.abort();
+    stop?.();
+    messages.clear();
+    topics.clear();
+    links.clear();
+    searched.clear();
+    failures.clear();
+  };
+  refreshLinks();
+  load(null, signal).catch(() => {
+    if (!signal.aborted) {
+      missing.add("message search");
+      changed();
+    }
+  });
+  return index;
+}
+
+export function apply(ctx) {
+  const { react: React, relay, pages, navigation } = ctx;
+  const listeners = new Set();
+  let current,
+    index,
+    stopList,
+    disposed = false,
+    dismiss;
+  function notify() {
+    for (const listener of listeners) listener();
+  }
+  function rebuild() {
+    index?.dispose();
+    index = undefined;
+    dismiss?.();
+    dismiss = undefined;
+    if (!disposed && current.status === "ready" && current.origin && current.viewer)
+      index = createIndex(current.session, notify);
+    notify();
   }
   function sync() {
     const next = relay.snapshot();
     if (
-      ["viewer", "origin", "scope", "generation", "session", "status"].some((k) => current[k] !== next[k])
-    ) {
-      current = next;
-      reset();
-      watch();
-    }
-  }
-  function watch() {
-    unsubscribe?.();
-    const fingerprint = (soloOnly = false) =>
-      JSON.stringify(
-        current.session.channels
-          .list()
-          .channels.filter((c) => !soloOnly || c.channelType === "solo")
-          .sort((a, b) => compareIds(a, b))
-          .map((c) => [c.id, available(c), c.visibility, c.name, c.description, c.about, c.channelType]),
-      );
-    let previous = fingerprint(),
-      solo = fingerprint(true);
-    warm();
-    unsubscribe = current.session.channels.subscribeList(() => {
-      const next = fingerprint();
-      if (next !== previous) {
-        previous = next;
-        const nextSolo = fingerprint(true);
-        const changed = nextSolo !== solo;
-        solo = nextSolo;
-        reset(changed);
-        if (changed) warm();
+      disposed ||
+      (current &&
+        ["viewer", "origin", "scope", "session", "generation", "status"].every((k) => current[k] === next[k]))
+    )
+      return;
+    stopList?.();
+    current = next;
+    const fingerprint = () => {
+      const list = next.session.channels.list();
+      return JSON.stringify([
+        list.status,
+        list.coverage,
+        list.channels
+          .map((c) => [c.id, available(c), c.channelType, c.visibility, c.name, c.about, c.description])
+          .sort(),
+      ]);
+    };
+    let previous = fingerprint();
+    stopList = next.session.channels.subscribeList(() => {
+      const value = fingerprint();
+      if (previous !== value) {
+        previous = value;
+        rebuild();
       }
     });
+    rebuild();
   }
   ctx.effect(() => {
-    watch();
+    sync();
     const stop = relay.subscribe(sync);
     return () => {
       disposed = true;
       stop();
-      unsubscribe();
-      reset();
-      subscribers.clear();
-      searchListeners.clear();
+      stopList?.();
+      listeners.clear();
+      rebuild();
     };
   });
-  function pageTarget(scope, ref) {
-    return {
-      kind: "page",
-      version: 1,
-      pluginId,
-      pageId: "finder",
-      scope,
-      route: { version: 1, params: { ref } },
-    };
+  function matches(scope) {
+    return !!index && scope?.viewer === current.viewer && scope.communityOrigin === current.origin;
   }
-  function button(label, onClick, primary = false) {
-    const props = { type: onClick ? "button" : "submit", onClick };
-    return ui.Button
-      ? h(ui.Button, { ...props, shape: "control", size: "sm", variant: primary ? "subtle" : "ghost" }, label)
-      : h("button", { ...props, "data-primary": primary }, label);
-  }
-
-  function Finder({ navigation: visit }) {
-    const [, refresh] = useState(0);
-    const initial = useRef({ version, opening: visit?.openingId });
-    if (initial.current.opening !== visit?.openingId)
-      initial.current = { version, opening: visit?.openingId };
-    const stamp = version;
-    const target = visit?.target;
-    const scope = target?.scope;
-    const ref =
-      !scope || (scope.viewer === current.viewer && scope.communityOrigin === current.origin)
-        ? target?.route?.params?.ref
-        : undefined;
-    useEffect(() => {
-      const notify = () => refresh((v) => v + 1);
-      subscribers.add(notify);
-      if (version !== stamp) notify();
-      return () => subscribers.delete(notify);
-    }, []);
-    if (disposed) return null;
-    return h(Form, {
-      key: JSON.stringify([stamp, ref, visit?.openingId]),
-      stamp,
-      initial: initial.current.version === stamp ? ref : undefined,
-    });
-  }
-
-  function Form({ stamp, initial }) {
-    const input = useRef(),
-      list = useRef(),
-      pending = useRef();
-    const [value, setValue] = useState(initial || "");
-    const [state, setState] = useState({});
-    const [index, select] = useState(0);
-    const [note, announce] = useState("");
-    const [fallback, setFallback] = useState("");
-    const errorId = React.useId();
-    const { session, viewer, origin, status } = current;
-    const { rows = [], warning, loading, invalid, failed } = state;
-    const query = parse(value);
-    const live = () => {
+  function Jump({ navigation: visit }) {
+    React.useLayoutEffect(() => {
       sync();
-      return !disposed && stamp === version;
-    };
-    function change(text) {
-      pending.current?.abort();
-      setValue(text);
-      select(0);
-      announce("");
-      setFallback("");
-      setState({});
-    }
-    async function run(text) {
-      if (!live()) return;
-      change(text);
-      const q = parse(text);
-      if (!q) return setState({ invalid: true });
-      if (status !== "ready" || !viewer || !origin) return setState({ failed: true });
-      const controller = (pending.current = new AbortController());
-      setState({ loading: true });
-      try {
-        const result = await find(session, q, controller.signal);
-        if (!live() || controller.signal.aborted) return;
-        setState(result);
-      } catch {
-        if (live() && !controller.signal.aborted) setState({ failed: true });
+      if (!visit || visit.signal?.aborted || disposed) return;
+      const { scope, route } = visit.target;
+      const release = visit.passThrough?.(() => true);
+      const connection = current;
+      let owner = index;
+      const work = new AbortController();
+      const cancel = () => work.abort();
+      visit.signal?.addEventListener("abort", cancel);
+      function back(message) {
+        if (visit.signal?.aborted || disposed) return;
+        if (message) dismiss = ctx.reflect.get("ui")?.toast?.({ message, tone: "info", duration: 4000 });
+        if (navigation.snapshot?.().canGoBack) navigation.back();
       }
-    }
-    useEffect(() => {
-      const cancel = () => pending.current?.abort();
-      subscribers.add(cancel);
-      if (initial) run(initial);
+      async function open() {
+        let p = route?.params;
+        if (!matches(scope) || route?.version !== 1 || !valid(p)) return back();
+        if (p.ref) {
+          const q = parse(p.ref);
+          // A channel refresh replaces the index, but the same visit can continue.
+          let complete = false;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            owner = index;
+            const signal = AbortSignal.any([work.signal, owner.signal]);
+            try {
+              complete = await owner.load(q, signal);
+            } catch (error) {
+              if (!signal.aborted) throw error;
+            }
+            if (work.signal.aborted || disposed) return;
+            sync();
+            if (current !== connection || !matches(scope)) return back();
+            if (owner === index) break;
+            complete = false;
+          }
+          if (!complete) return back("Couldn’t search all messages. Try again.");
+          const best = ranked(owner, q)[0];
+          if (!best) return back("No matching conversations found.");
+          p = params(best);
+        }
+        sync();
+        if (work.signal.aborted || owner !== index || !matches(scope)) return;
+        if (!available(lookup(current.session, p.c))) return back("This conversation is unavailable.");
+        const destination = {
+          kind: "conversation",
+          version: 1,
+          scope,
+          channelId: p.c,
+          ...(p.m && { messageId: p.m }),
+          ...(p.t && { threadRootId: p.t }),
+        };
+        if (visit.resolve?.(destination) || work.signal.aborted) return;
+        const result = await navigation.open(destination, { replace: true });
+        if (result.status === "failed" && !work.signal.aborted) back("Couldn’t open this conversation.");
+      }
+      open().catch(() => {
+        if (!work.signal.aborted) back("Couldn’t open this conversation.");
+      });
       return () => {
         cancel();
-        subscribers.delete(cancel);
+        release?.();
+        visit.signal?.removeEventListener("abort", cancel);
       };
-    }, []);
-    async function paste() {
-      change(value);
-      const controller = (pending.current = new AbortController());
-      try {
-        const text = await navigator.clipboard.readText();
-        if (!controller.signal.aborted) run(text);
-      } catch {
-        if (!controller.signal.aborted) announce("Paste with ⌘V or Ctrl+V.");
-      }
-      input.current?.focus();
-    }
-    async function act(g, hit, copy = false) {
-      if (!live()) return;
-      if (!available(lookup(session, g.c.id))) return reset();
-      const channelId = g.c.id;
-      const messageId = hit?.id;
-      const threadRootId = hit && (hit.root || (g.thread ? hit.id : undefined));
-      const controller = pending.current;
-      if (copy) {
-        const params = new URLSearchParams({ channel: channelId, id: messageId });
-        if (threadRootId) params.set("thread", threadRootId);
-        const link = "buzz://message?" + params;
-        try {
-          await navigator.clipboard.writeText(link);
-          if (!controller.signal.aborted) announce("Copied");
-        } catch {
-          if (!controller.signal.aborted) setFallback(link);
-        }
-        return;
-      }
-      announce("");
-      try {
-        const result = await navigation.open({
-          version: 1,
-          kind: "conversation",
-          scope: { viewer, communityOrigin: origin },
-          channelId,
-          ...(messageId && { messageId }),
-          ...(threadRootId && { threadRootId }),
-        });
-        if (result.status !== "failed") return;
-      } catch {
-        /* Keep the finder open for retry. */
-      }
-      if (!controller.signal.aborted) announce("Couldn’t open this conversation.");
-    }
-    function open(g) {
-      return act(g, g.tier === 0 ? undefined : g.best);
-    }
-    const scrollSelection = useRef(false);
-    React.useLayoutEffect(() => {
-      if (!scrollSelection.current) return;
-      scrollSelection.current = false;
-      list.current.children[index]?.scrollIntoView({ block: "nearest" });
-    }, [index, note]);
-
-    function keys(e) {
-      if (e.nativeEvent.isComposing) return;
-      if (e.key === "Escape") {
-        change("");
-        input.current.focus();
-      }
-      if (!rows.length) return;
-      if (e.key === "Enter") {
-        e.preventDefault();
-        open(rows[index]);
-      }
-      if (["ArrowDown", "ArrowUp"].includes(e.key)) {
-        e.preventDefault();
-        const next = (index + (e.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
-        select(next);
-        scrollSelection.current = true;
-        announce(next + 1 + " of " + rows.length + " · " + destination(rows[next].c));
-      }
-    }
-    function time(hit) {
-      const date = new Date(hit.created_at * 1000);
-      return h(
-        "time",
-        { dateTime: date.toISOString() },
-        date.toLocaleString(undefined, {
-          month: "short",
-          day: "numeric",
-          hour: "numeric",
-          minute: "2-digit",
-        }),
-      );
-    }
-    function card(g, i) {
-      const { best, hits, tier, c } = g;
-      const count = hits.length + " matches";
-      const badge = ["Linked PR", "Thread root", count, "Mention", "Channel topic"][tier];
-      return h(
-        "li",
-        { key: g.id, "aria-current": index === i },
-        h("div", { className: "gt-line" }, h("strong", null, destination(c)), h("small", null, badge)),
-        h("p", null, best?.snippet || g.topic?.snippet || query.label),
-        best && h("small", null, best.name && best.name + " · ", time(best)),
-        h(
-          "div",
-          { className: "gt-line" },
-          button(g.thread ? "Open thread" : "Open chat", () => open(g), true),
-          best && button("Copy link", () => act(g, best, true)),
-        ),
-        hits.length > 1 &&
-          h(
-            "details",
-            null,
-            h("summary", null, tier === 2 ? "Show messages" : count),
-            hits.map((hit) =>
-              h(
-                "button",
-                { type: "button", key: hit.id, onClick: () => act(g, hit) },
-                hit.name && hit.name + " · ",
-                time(hit),
-                h("br"),
-                hit.snippet,
-              ),
-            ),
-          ),
-      );
-    }
-    const pr = query?.route === "pull" && ctx.reflect.get("githubPulls")?.prState(query.ref)?.state;
-    return h(
-      "section",
-      { className: "gt-finder" },
-      h("style", null, styles),
-      h("h1", null, title),
-      h(
-        "form",
-        {
-          onSubmit: (e) => {
-            e.preventDefault();
-            run(value);
-          },
-        },
-        h("input", {
-          ref: input,
-          autoFocus: true,
-          autoComplete: "off",
-          spellCheck: false,
-          value,
-          placeholder: "GitHub URL or owner/repo#123",
-          "aria-label": "GitHub URL or owner/repo#123",
-          "aria-invalid": !!invalid,
-          "aria-describedby": invalid ? errorId : undefined,
-          onChange: (e) => change(e.target.value),
-          onKeyDown: keys,
-          onPaste: (e) => {
-            e.preventDefault();
-            run(e.clipboardData.getData("text/plain"));
-          },
-        }),
-        button("Paste", paste),
-        button("Find", undefined, true),
-      ),
-      invalid &&
-        h(
-          "div",
-          { role: "alert", id: errorId },
-          "Include the owner, repository and number, e.g. acme/rocket#123.",
-        ),
-      !value && !invalid && h("div", null, "Press ⌘K and paste a GitHub issue or pull request URL."),
-      query &&
-        h(
-          "small",
-          null,
-          query.label,
-          " · ",
-          query.route === "pull" ? "Pull request" : query.route ? "Issue" : "Issue or PR",
-          pr && " · " + pr,
-        ),
-      h("div", { role: "status" }, loading ? "Searching Buzz…" : note),
-      (warning || failed) &&
-        h(
-          "div",
-          { role: "alert" },
-          failed ? "Couldn’t search Buzz" : "Incomplete results · " + warning,
-          button("Retry", () => run(value)),
-        ),
-      state.rows &&
-        !rows.length &&
-        !warning &&
-        h("h3", null, "No conversations found for " + query.label + "."),
-      fallback &&
-        h("input", {
-          readOnly: true,
-          value: fallback,
-          "aria-label": "Message link",
-          onFocus: (e) => e.target.select(),
-        }),
-      h("ol", { ref: list, "aria-busy": !!loading }, rows.map(card)),
-    );
+    }, [visit?.openingId, visit?.signal]);
+    return null;
   }
-
-  pages.register({
-    id: "finder",
-    title,
-    component: Finder,
-    route: { version: 1, validate: (params) => !!parse(params?.ref) },
-  });
-  function line(text) {
-    const clean = text.replace(/[\r\n]+/g, " ").trim();
-    return clean.length > 200 ? clean.slice(0, 199) + "…" : clean;
-  }
+  pages.register({ id: "jump", title, component: Jump, route: { version: 1, validate: valid } });
   pages.registerSearchSupplement?.({
     id: "finder",
     title,
     subscribe(listener) {
-      searchListeners.add(listener);
-      return () => searchListeners.delete(listener);
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
     search({ query, scope, signal, limit }) {
       const q = parse(query);
-      if (!q || signal.aborted || !limit || disposed) return { items: [] };
-      const name =
-        scope.viewer === current.viewer && scope.communityOrigin === current.origin && hints.get(q.key);
+      if (!q || signal.aborted || limit < 1 || !matches(scope)) return { items: [] };
+      const groups = ranked(index, q);
+      const more = !index.searched.has(q.key);
+      const items = groups.slice(0, Math.min(limit, 8) - Number(more)).map((g) => row(g, scope));
+      if (more) {
+        const text = query.trim();
+        items.push({
+          id: rowId("search:", q.key),
+          label: items.length
+            ? line("Search all messages for " + q.label)
+            : text.length <= 200
+              ? text
+              : line(q.label),
+          detail: items.length
+            ? "Find older threads and shorthand mentions"
+            : line("Search all Buzz messages for " + q.label),
+          target: target(scope, { ref: q.ref }),
+        });
+      }
+      const state = q.route === "pull" && ctx.reflect.get("githubPulls")?.prState(q.ref)?.state;
       const kind = q.route === "pull" ? "Pull request" : q.route ? "Issue" : "Issue or PR";
-      const trimmed = query.trim();
-      return {
-        items: [
-          {
-            id: "find",
-            label: trimmed.length <= 200 ? trimmed : line(q.label),
-            detail: line(
-              name ? "Linked Solo chat · " + name + " · Find " + q.label : "Find " + q.label + " · " + kind,
-            ),
-            target: pageTarget(scope, q.ref),
-          },
-        ],
-      };
+      const missing = new Set(index.missing);
+      if (!more) {
+        missing.delete("message history");
+        missing.delete("message search");
+      }
+      for (const error of index.failures.get(q.key) ?? []) missing.add(error);
+      const warning = missing.size && "Incomplete: " + [...missing].sort().join(", ");
+      return { items, status: line([q.label, kind, state, warning].filter(Boolean).join(" · ")) };
     },
   });
 }
-
-const styles = `
-.gt-finder{display:flex;flex-direction:column;gap:8px;box-sizing:border-box;width:100%;max-width:720px;
- margin:auto;padding:16px;max-height:100%;color:var(--text-standard,CanvasText);font:14px/1.45 system-ui;
- min-width:0;overflow-wrap:anywhere;user-select:text}
-.gt-finder :is(h1,h3,p,ol){margin:0}
-.gt-finder h1{font-size:22px}
-.gt-finder form,.gt-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.gt-finder input,.gt-finder button{font:inherit;color:inherit;background:transparent;border:0;border-radius:6px;padding:5px 8px;min-width:0}
-.gt-finder input{flex:1 1 160px;border:1px solid var(--border-standard,GrayText)}
-.gt-finder input::placeholder{color:var(--text-subtle,light-dark(#525252,#ccc));opacity:1}
-.gt-finder :focus-visible{outline:2px solid var(--border-focus,Highlight);outline-offset:1px}
-.gt-finder button,.gt-finder summary{cursor:pointer}
-.gt-finder button:hover,.gt-finder [data-primary=true],.gt-finder li[aria-current=true],.gt-finder li:hover{background:var(--fill-subtle,color-mix(in srgb,currentColor 7%,transparent))}
-.gt-finder ol{overflow:auto;list-style:none;padding:0}
-.gt-finder li{padding:12px;border-top:1px solid var(--border-standard,GrayText);border-left:2px solid transparent}
-.gt-finder li[aria-current=true]{border-left-color:var(--border-focus,Highlight)}
-.gt-finder strong{margin-right:auto}
-.gt-finder small,.gt-finder time{font-size:13px;color:var(--text-subtle,light-dark(#525252,#ccc))}
-.gt-finder p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin:4px 0}
-.gt-finder details button{display:block;text-align:left;overflow-wrap:anywhere;width:100%}
-.gt-finder li .gt-line+details,.gt-finder li small+.gt-line{margin-top:6px}
-.gt-finder [role=status]:empty{display:none}
-`;

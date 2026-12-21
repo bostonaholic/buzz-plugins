@@ -38,7 +38,9 @@ try {
   for (let i = 0; i < 540; i++) {
     if (i === 30) await page.keyboard.press("Meta+k");
     if (i === 80) await page.keyboard.insertText("https://github.com/acme/rocket/pull/123/files");
-    if (i === 158) await page.keyboard.press("Enter");
+    if (i === 175) await page.keyboard.press("ArrowDown");
+    if (i === 295) await page.keyboard.press("Enter");
+    if (i === 455) await page.keyboard.press("Meta+k");
     await page.evaluate((frame) => window.frameAt(frame), i);
     if (errors.length) throw Error(errors.join("\n"));
     await page.screenshot({ path: join(directory, String(i).padStart(4, "0") + ".png") });

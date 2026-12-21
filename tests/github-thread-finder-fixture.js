@@ -65,6 +65,12 @@ function filtered(rows, filter) {
 }
 
 const session = {
+  subscribeLive(fn) {
+    data.live = fn;
+    return () => {
+      delete data.live;
+    };
+  },
   relayAuthor: "relay",
   workflowAuthority: "authority",
   searchSort: true,
@@ -100,7 +106,12 @@ const session = {
       );
     }
     if (data.fail) throw Error("Unavailable");
-    return filtered(filter.ids ? data.messages : data.aux, filter);
+    const rows = filtered(filter.ids ? data.messages : data.aux, filter);
+    if (filter["#e"] && data.pauseHistory) {
+      data.pauseHistory = false;
+      await new Promise((resolve) => (data.resume = resolve));
+    }
+    return rows;
   },
   async snapshotRead([filter], { signal }) {
     if (data.hold) await data.hold(signal);
@@ -117,11 +128,33 @@ data.snapshot = {
   viewer: "viewer",
   origin: "https://example.org",
 };
-data.search = (query, scope = { viewer: data.snapshot.viewer, communityOrigin: data.snapshot.origin }) =>
-  data.supplement.search({ query, scope, limit: 8, signal: new AbortController().signal }).items[0];
-data.visit = (target) =>
-  flushSync(() => root.render(h(data.registration.component, { navigation: { target } })));
-data.page = (ref) => data.visit({ route: { params: { ref } } });
+data.scope = () => ({ viewer: data.snapshot.viewer, communityOrigin: data.snapshot.origin });
+data.search = (query = data.ref, scope = data.scope(), limit = 8) =>
+  data.supplement.search({ query, scope, limit, signal: new AbortController().signal });
+data.resolved = [];
+data.backs = 0;
+data.pass = 0;
+data.toasts = [];
+data.opening = 0;
+data.visit = (target, resolve = true) => {
+  data.controller?.abort();
+  data.controller = new AbortController();
+  const navigation = {
+    target,
+    signal: data.controller.signal,
+    openingId: String(++data.opening),
+    passThrough: (fn) => {
+      if (fn()) data.pass++;
+      return () => data.pass--;
+    },
+    resolve: (dest) => {
+      if (resolve) data.resolved.push(dest);
+      return resolve;
+    },
+  };
+  flushSync(() => root.render(h(data.registration.component, { navigation })));
+};
+data.full = (ref = data.ref) => data.visit({ scope: data.scope(), route: { version: 1, params: { ref } } });
 data.unload = () => {
   flushSync(() => root.render(null));
   cleanups
@@ -134,13 +167,22 @@ data.ctx = {
   effect: (fn) => cleanups.push(fn()),
   reflect: {
     get: (key) =>
-      key === "ui" && data.useUI
-        ? { Button: ({ shape, size, variant, ...props }) => h("button", { ...props, "data-ui": variant }) }
-        : undefined,
+      key === "ui"
+        ? {
+            toast: ({ message }) => {
+              data.toasts.push(message);
+            },
+          }
+        : key === "githubPulls"
+          ? { prState: () => ({ state: "open" }) }
+          : undefined,
   },
   relay: { snapshot: () => data.snapshot, subscribe },
   navigation: {
-    open: async (target) => {
+    snapshot: () => ({ canGoBack: true }),
+    back: () => data.backs++,
+    open: async (target, options) => {
+      data.options = options;
       data.opens.push(target);
       return { status: data.openStatus ?? "opened" };
     },
@@ -150,16 +192,3 @@ data.ctx = {
     registerSearchSupplement: (s) => (data.supplement = s),
   },
 };
-Object.defineProperty(navigator, "clipboard", {
-  configurable: true,
-  value: {
-    async readText() {
-      if (data.denied) throw Error();
-      return ref + "/files";
-    },
-    async writeText(text) {
-      if (data.denied) throw Error();
-      data.copied = text;
-    },
-  },
-});

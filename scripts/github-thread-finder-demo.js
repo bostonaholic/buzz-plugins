@@ -2,6 +2,7 @@ import "../tests/github-thread-finder-fixture.js";
 import { apply } from "../plugins/github-thread-finder/plugin.js";
 
 const d = window.data;
+for (const e of d.messages) e.content = e.content.replace("acme/rocket#123", d.ref);
 apply(d.ctx);
 document.body.insertAdjacentHTML(
   "afterbegin",
@@ -13,14 +14,14 @@ main:not(:empty){margin:32px auto;width:740px;padding:12px;background:white;bord
 #shade{position:fixed;inset:0;background:#10162242}
 #search{width:760px;padding:20px;margin:128px auto;background:white;border-radius:18px;box-shadow:0 14px 40px #14254522}
 #search input{width:100%;box-sizing:border-box;border:0;border-bottom:1px solid #ccc;padding:12px;font:22px system-ui;outline:none}
-#row{background:#eaf1ff;padding:12px;border-radius:8px}
+#row button{display:block;width:100%;text-align:left;border:0;border-radius:8px;font:inherit;color:inherit;background:white;padding:12px}#row button.selected{background:#eaf1ff}
 #row small{display:block;color:#455570}
 #keys{position:fixed;bottom:46px;left:50%;transform:translateX(-50%);background:#212637;color:white;border-radius:10px;padding:8px 24px;font-size:22px}
 #cursor{position:fixed;pointer-events:none;z-index:5;filter:drop-shadow(1px 2px 2px #0004)}
 mark{background:#dceaff;padding:4px}
 </style><header><b>#launch</b><span>Search Buzz　⌘K</span></header>
 <article><h2>Launch review</h2><p><b>Alex</b><br>Ready for launch review?<br>https://github.com/acme/rocket/pull/123</p><p><b>Mina</b><br>Flight controls are ready for a final look.</p></article>
-<div id="shade" hidden><section id="search"><input placeholder="Search Buzz"><div id="group" hidden><p></p><div id="row"><b></b><small></small></div></div></section></div>
+<div id="shade" hidden><section id="search"><input placeholder="Search Buzz"><div id="group" hidden><p></p><div id="row"></div><small id="status"></small></div></section></div>
 <div id="keys" hidden></div>
 <svg id="cursor" width="22" height="28"><path d="M1 1L2 24L8 18L13 27L17 25L12 16L21 16Z" fill="#15181d" stroke="white" stroke-width="1.6"/></svg>`,
 );
@@ -28,30 +29,59 @@ const get = (selector) => document.querySelector(selector);
 const input = get("#search input"),
   article = get("article"),
   cursor = get("#cursor");
-let row;
+let first;
 document.addEventListener("keydown", (e) => {
   if (e.metaKey && e.key.toLowerCase() === "k") {
     e.preventDefault();
     get("#shade").hidden = false;
     input.focus();
-  } else if (e.key === "Enter" && e.target === input && row) {
+  } else if (e.key === "ArrowDown" && first) {
     e.preventDefault();
-    if (!d.registration.route.validate(row.target.route.params)) throw Error("Invalid page");
-    get("#shade").hidden = article.hidden = true;
-    d.visit(row.target);
+    first.className = "selected";
+  } else if (e.key === "Enter" && first?.className === "selected") {
+    e.preventDefault();
+    first.click();
   }
 });
 input.oninput = () => {
-  row = d.search(input.value);
-  if (!row || row.label !== input.value || d.reads.length)
-    throw Error("Expected an exact local search match");
+  const count = d.reads.length;
+  const { items, status } = d.search(input.value);
+  if (items[0]?.label !== "#launch" || items[1]?.label !== "#design" || count !== d.reads.length)
+    throw Error("Native rows");
   get("#group p").textContent = d.supplement.title;
-  get("#row b").textContent = row.label;
-  get("#row small").textContent = row.detail;
+  get("#status").textContent = status;
+  get("#row").replaceChildren();
+  for (const row of items) {
+    const button = document.createElement("button");
+    const label = document.createElement("b"),
+      detail = document.createElement("small");
+    label.textContent = row.label;
+    detail.textContent = row.detail;
+    button.append(label, detail);
+    get("#row").append(button);
+    button.onclick = () => {
+      if (!d.registration.route.validate(row.target.route.params)) throw Error("Invalid destination");
+      d.visit(row.target);
+      const target = d.resolved.at(-1);
+      if (
+        target?.channelId !== "launch" ||
+        target.messageId !== d.id(1) ||
+        target.threadRootId !== d.id(1) ||
+        get("main").childNodes.length
+      )
+        throw Error("Wrong thread");
+      get("#shade").hidden = true;
+      article.innerHTML =
+        "<h2>Thread · Launch review</h2><p>Alex<br><mark>Ready for launch review?</mark><br>" +
+        d.ref +
+        "</p><p>Alex<br>I checked the release notes.</p><p>Mina<br>Launch checklist is ready for review.</p>";
+    };
+  }
+  first = get("#row button");
   get("#group").hidden = false;
 };
-let x = 1080,
-  y = 400;
+cursor.style.left = "1080px";
+cursor.style.top = "420px";
 window.frameAt = (frame) => {
   const keys = get("#keys");
   keys.textContent =
@@ -59,43 +89,14 @@ window.frameAt = (frame) => {
       ? "⌘ K"
       : frame >= 72 && frame < 108
         ? "⌘ V"
-        : frame >= 148 && frame < 176
-          ? "Enter"
-          : "";
+        : frame >= 168 && frame < 209
+          ? "↓"
+          : frame >= 285 && frame < 320
+            ? "Enter"
+            : frame >= 445 && frame < 481
+              ? "⌘ K"
+              : "";
   keys.hidden = !keys.textContent;
-  if (
-    frame === 210 &&
-    [...document.querySelectorAll("li strong")].map((e) => e.textContent).join() !== "#launch,#design"
-  )
-    throw Error("Ranking");
-  for (const [at, key] of [
-    [310, "summary"],
-    [397, "Mina"],
-  ]) {
-    if (frame <= at - 30 || frame > at) continue;
-    const el =
-      key === "summary"
-        ? get(key)
-        : [...document.querySelectorAll("details button")].find((b) => b.textContent.includes(key));
-    const rect = el.getBoundingClientRect();
-    x += (rect.x + Math.min(80, rect.width / 2) - x) / (at - frame + 1);
-    y += (rect.y + rect.height / 2 - y) / (at - frame + 1);
-    if (frame === at) el.click();
-  }
-  cursor.style.left = x + "px";
-  cursor.style.top = y + "px";
-  if (frame === 399) {
-    const target = d.opens[0];
-    if (target?.messageId !== d.id(3) || target.threadRootId !== d.id(1) || target.channelId !== "launch")
-      throw Error("Wrong jump");
-    get("main").hidden = true;
-    article.hidden = false;
-    article.innerHTML =
-      "<h2>Thread · Launch review</h2><p>Alex<br>Ready for launch review?</p><p>Alex<br>I checked the release notes.</p><p>Mina<br><mark>Launch checklist is ready for review. acme/rocket#123</mark></p>";
-  }
-  if (frame === 490) {
-    article.hidden = true;
-    get("main").hidden = false;
-  }
-  if (frame === 530 && !get("details[open]")) throw Error("Return to results failed");
+  if (frame === 330 && !article.querySelector("mark")) throw Error("Thread missing");
+  if (frame === 515 && get("#shade").hidden) throw Error("Return to native search failed");
 };

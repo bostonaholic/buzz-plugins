@@ -1,40 +1,40 @@
 # GitHub Thread Finder
 
-[![Find a launch review thread and jump to one of three matching messages](./demo-poster.png)](./demo.mp4)
+[![Select the launch thread directly in Buzz search](./demo-poster.png)](./demo.mp4)
 
 [Watch the demo (mp4)](./demo.mp4)
 
-Press **⌘K** (Ctrl+K on Windows or Linux) in Buzz and paste a GitHub issue
-or pull request URL. Press **Enter** when **GitHub Threads** is highlighted.
-Otherwise select it first.
+1. Press **⌘K** (Ctrl+K on Windows or Linux) in Buzz.
+2. Paste a GitHub issue or pull request URL, or type `acme/rocket#123`.
+3. Select the conversation under **GitHub Threads** and press **Enter**.
 
-Use ↑ and ↓ on the results page and press Enter to open a conversation.
-Expand multiple matches to jump to a particular message. Paste another
-reference into the field to search again. Escape clears the field.
+Select **Search all messages** for older references, Enterprise links and
+shorthand mentions. This opens the highest-ranked match. Reopen Buzz search
+to see the other matches. Buzz displays up to eight rows per group.
 
-- Try `acme/rocket#123`, `acme/rocket/pull/123` or `acme/rocket/issues/123`.
-  A number alone lacks repository context. Issues and pulls share numbers.
-- Use full HTTPS URLs for Enterprise. Hosts and nondefault ports stay separate.
-  File views, comments and query parameters resolve to the same number.
-- Linked Solo chats appear first, followed by matching thread roots, repeated
-  mentions, single mentions and channel descriptions.
+Use a full HTTPS URL for Enterprise. Hosts and nondefault ports stay separate.
+File views, comments and query parameters resolve to the same number.
+Issues and pull requests share numbers. A bare number lacks repository context.
 
 ## Coverage and privacy
 
-Buzz searches the current community with your account. Each of five searches
-reads up to three pages of 50 candidates. Search indexing can miss URLs and
-edited-in references. Only returned candidates can be checked for edits and
-deletions. Incomplete reads show a warning. Rerun Find to refresh a snapshot.
+When a session becomes ready, the plugin reads linked Solo chats, channel
+descriptions and up to 200 messages matching “github.com” (newest first
+when supported). It checks edits and deletions and updates the index as
+Buzz delivers events. Typing only reads memory.
 
-No host grants or GitHub requests. Pull status comes from the optional GitHub
-plugin's cache. Paste reads the clipboard on click. Copy link writes a Buzz
-message link. When the session is ready, the plugin reads linked Solo chats
-in batches to show hints in Buzz search. Typing uses only in-memory hints.
-They clear on account, community, connection or Solo roster changes and
-unload. Opening a result checks links again. Buzz can retain page routes
-in navigation history.
+Selecting the history search runs five Buzz queries of up to three pages of
+50 candidates each. Relay indexing and these limits can omit references.
+Incomplete results can be retried. Linked Solo chats rank first, then thread
+roots, repeated mentions, single mentions and channel descriptions.
 
-The demo uses the plugin with simulated Buzz controls, clipboard, relay and
-navigation. From the repository root run `npm ci --ignore-scripts`,
-`npx playwright install chromium`, `npm test` and
+The plugin stores no data on disk, requests no host grants and makes no
+GitHub requests. Pull status comes from the optional GitHub plugin's cache.
+Changing account, community, connection or channel access clears the index.
+Buzz requires a registered page for search destinations. It renders nothing
+and redirects the selected result to the conversation.
+
+The demo simulates native search, the relay and navigation using fictional
+data and the actual plugin. From the repository root run
+`npm ci --ignore-scripts`, `npx playwright install chromium`, `npm test` and
 `node scripts/capture-github-thread-finder.mjs frames` with a new output directory.
