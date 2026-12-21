@@ -176,19 +176,18 @@ test("current edits, deletes, agent envelope and exact identity", async (t) => {
   assert.equal(await p.locator("li").count(), 0);
 });
 
-test("toolbar denied clipboard, paste once, keyboard and lifecycle on legacy host", async (t) => {
+test("page denied clipboard, paste once, keyboard and unload", async (t) => {
   const p = await fixture(t);
   await p.evaluate(() => {
     data.denied = true;
-    data.toolbar();
+    data.page();
   });
   await p.getByText("Paste", { exact: true }).click();
   await p.getByText(/Ctrl\+V/).waitFor();
   await p.evaluate(() => {
     data.unload();
-    data.legacy = true;
     data.load();
-    data.shortcut.run();
+    data.page();
   });
   await p.locator("input").evaluate((el) => {
     const clipboardData = new DataTransfer();
@@ -199,7 +198,7 @@ test("toolbar denied clipboard, paste once, keyboard and lifecycle on legacy hos
   assert.equal(await p.evaluate(() => data.reads.filter((f) => f.search).length), 5);
   await p.keyboard.press("ArrowDown");
   await p.keyboard.press("Enter");
-  await p.waitForFunction(() => data.closed);
+  await p.waitForFunction(() => data.opens.length === 1);
   assert.equal(await p.evaluate(() => data.opens[0].channelId), "design");
   assert.equal(
     await p.evaluate(() => {
@@ -210,7 +209,7 @@ test("toolbar denied clipboard, paste once, keyboard and lifecycle on legacy hos
   );
 });
 
-test("scope changes abort reads, clear recent lookups and remove destinations", async (t) => {
+test("scope changes abort reads, clear the input and remove destinations", async (t) => {
   const p = await fixture(t);
   await p.evaluate(() => data.page(data.ref));
   await p.locator("li").first().waitFor();
@@ -226,7 +225,7 @@ test("scope changes abort reads, clear recent lookups and remove destinations", 
   await p.waitForFunction(() => data.aborted);
   assert.equal(await p.locator("li").count(), 0);
   assert.equal(await p.locator("input").inputValue(), "");
-  assert.equal(await p.getByText(/Recent/).count(), 0);
+  await p.getByText("Press ⌘K and paste a GitHub issue or pull request URL.").waitFor();
 });
 
 test("enterprise host, NIP-10 last marked references and empty results", async (t) => {
@@ -278,40 +277,6 @@ test("failed activation context can retry, invalid input and no overflow at narr
     }
   }
 });
-
-for (const mode of ["quick", "toolbar"]) {
-  test(mode + " keeps selected actions visible after the first ArrowDown", async (t) => {
-    const p = await fixture(t);
-    await p.setViewportSize({ width: 320, height: 568 });
-    await p.evaluate((mode) => (mode === "quick" ? data.shortcut.run() : data.toolbar()), mode);
-    await p.getByRole("button", { name: "Paste" }).click();
-    await p.locator("li").nth(1).waitFor();
-    await p.keyboard.press("ArrowDown");
-    await p
-      .getByRole("status")
-      .getByText(/2 of 2/)
-      .waitFor();
-    const bounds = await p.locator("ol").evaluate((list) => {
-      const viewport = list.getBoundingClientRect();
-      return [...list.querySelectorAll('li[aria-current="true"] button')].map((button) => {
-        const rect = button.getBoundingClientRect();
-        return {
-          label: button.textContent,
-          top: rect.top - viewport.top,
-          bottom: viewport.bottom - rect.bottom,
-        };
-      });
-    });
-    assert.deepEqual(
-      bounds.map((b) => b.label),
-      ["Open chat", "Copy link"],
-    );
-    assert.ok(
-      bounds.every((b) => b.top >= 0 && b.bottom >= 0),
-      JSON.stringify(bounds),
-    );
-  });
-}
 
 test("channel-less removals, including edits, and root author checks", async (t) => {
   const p = await fixture(t);
@@ -403,4 +368,139 @@ test("pending metadata warns and only failed navigation announces failure", asyn
       status === "failed" ? "Couldn’t open this conversation." : "",
     );
   }
+});
+
+test("native Search echoes the query, bounds text and opens the ranked results page", async (t) => {
+  const p = await fixture(t);
+  const row = await p.evaluate(() => {
+    const query = data.ref + "/files?view=1#discussion_r5";
+    const row = data.search(" " + query + " ");
+    const long = data.search(data.ref + "?x=" + "a".repeat(201));
+    const issue = data.search("acme/rocket/issues/123");
+    const huge = data.search("acme/" + "r".repeat(220) + "#123");
+    return { row, query, long, issue, huge, primary: !!data.registration.primary, reads: data.reads.length };
+  });
+  assert.equal(row.primary, false);
+  assert.equal(row.reads, 0);
+  assert.equal(row.row.label, row.query);
+  assert.equal(row.long.label, "acme/rocket #123");
+  assert.equal(row.row.detail, "Find acme/rocket #123 · Pull request");
+  assert.equal(row.issue.detail, "Find acme/rocket #123 · Issue");
+  assert.ok(row.huge.label.length <= 200 && row.huge.detail.length <= 200);
+  assert.deepEqual(row.row.target, {
+    kind: "page",
+    version: 1,
+    pluginId: "bostonaholic.github-thread-finder",
+    pageId: "finder",
+    scope: { viewer: "viewer", communityOrigin: "https://example.org" },
+    route: { version: 1, params: { ref: "https://github.com/acme/rocket/pull/123" } },
+  });
+  await p.evaluate((target) => data.visit(target), row.row.target);
+  await p.locator("li").first().waitFor();
+  assert.deepEqual(await p.locator("li strong").allTextContents(), ["#launch", "#design"]);
+  assert.ok(await p.locator("input").evaluate((el) => el === document.activeElement));
+  await p.keyboard.press("Enter");
+  await p.waitForFunction(() => data.opens.length === 1);
+  assert.ok(
+    await p.evaluate(
+      () => data.opens[0].threadRootId === data.id(1) && data.opens[0].messageId === data.id(1),
+    ),
+  );
+});
+
+test("ready session warms Solo hints once, notifies search and isolates scopes", async (t) => {
+  const p = await fixture(t);
+  await p.evaluate(() => {
+    data.unload();
+    data.addSolo();
+    data.load();
+    data.notifications = 0;
+    data.stop = data.supplement.subscribe(() => data.notifications++);
+  });
+  await p.waitForFunction(() => data.notifications === 1);
+  const details = await p.evaluate(() => {
+    const detail = data.search("acme/rocket#123").detail;
+    for (let i = 0; i < 10; i++) data.search(data.ref);
+    const viewer = data.search(data.ref, { viewer: "other", communityOrigin: data.snapshot.origin }).detail;
+    const origin = data.search(data.ref, {
+      viewer: "viewer",
+      communityOrigin: "https://other.example.org",
+    }).detail;
+    const reads = data.reads.length;
+    data.stop();
+    data.snapshot = { ...data.snapshot, generation: 2, status: "connecting" };
+    data.notify();
+    return {
+      detail,
+      viewer,
+      origin,
+      reads,
+      after: data.search(data.ref).detail,
+      notifications: data.notifications,
+    };
+  });
+  assert.equal(details.detail, "Linked Solo chat · Flight checks · Find acme/rocket #123");
+  assert.equal(details.reads, 1);
+  assert.equal(details.notifications, 1);
+  for (const key of ["viewer", "origin", "after"])
+    assert.equal(details[key], "Find acme/rocket #123 · Pull request");
+});
+
+test("in-flight Solo reads cannot repopulate another session or survive unload", async (t) => {
+  const p = await fixture(t);
+  await p.evaluate(() => {
+    data.unload();
+    data.addSolo();
+    data.pending = [];
+    data.hold = (signal) => new Promise((resolve) => data.pending.push({ signal, resolve }));
+    data.load();
+  });
+  await p.waitForFunction(() => data.pending.length === 1);
+  await p.evaluate(() => {
+    data.snapshot = { ...data.snapshot, scope: "other", viewer: "next" };
+    data.notify();
+    data.pending[0].resolve();
+  });
+  await p.waitForFunction(() => data.pending.length === 2);
+  assert.ok(await p.evaluate(() => data.pending[0].signal.aborted));
+  assert.equal(await p.evaluate(() => data.search(data.ref).detail), "Find acme/rocket #123 · Pull request");
+  assert.ok(
+    await p.evaluate(() => {
+      data.unload();
+      data.pending[1].resolve();
+      return data.pending[1].signal.aborted && !data.search(data.ref) && !data.listeners.size;
+    }),
+  );
+});
+
+test("Solo hints follow readiness and access without reads on unrelated channel changes", async (t) => {
+  const p = await fixture(t);
+  await p.evaluate(() => {
+    data.unload();
+    data.addSolo();
+    data.channels.at(-1).name = "Flight\n" + "x".repeat(220);
+    data.snapshot = { ...data.snapshot, status: "connecting" };
+    data.load();
+  });
+  assert.equal(await p.evaluate(() => data.reads.length), 0);
+  await p.evaluate(() => {
+    data.snapshot = { ...data.snapshot, status: "ready" };
+    data.notify();
+  });
+  await p.waitForFunction(() => data.search(data.ref).detail.startsWith("Linked Solo chat"));
+  const result = await p.evaluate(() => {
+    const detail = data.search(data.ref).detail;
+    data.channels.reverse();
+    data.channels[1].name = "other";
+    data.notify();
+    const retained = data.search(data.ref).detail;
+    data.channels[0].metadataCached = true;
+    data.notify();
+    return { detail, retained, after: data.search(data.ref).detail, reads: data.reads.length };
+  });
+  assert.equal(result.detail.length, 200);
+  assert.doesNotMatch(result.detail, /[\r\n]/);
+  assert.equal(result.retained, result.detail);
+  assert.equal(result.after, "Find acme/rocket #123 · Pull request");
+  assert.equal(result.reads, 1);
 });

@@ -36,7 +36,10 @@ try {
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   await page.evaluate(() => document.fonts.ready);
   for (let i = 0; i < 540; i++) {
-    await page.evaluate((t) => window.frameAt(t), (i * 1000) / 30);
+    if (i === 30) await page.keyboard.press("Meta+k");
+    if (i === 80) await page.keyboard.insertText("https://github.com/acme/rocket/pull/123/files");
+    if (i === 158) await page.keyboard.press("Enter");
+    await page.evaluate((frame) => window.frameAt(frame), i);
     if (errors.length) throw Error(errors.join("\n"));
     await page.screenshot({ path: join(directory, String(i).padStart(4, "0") + ".png") });
     if (i % 90 === 0) console.log("Frame", i);

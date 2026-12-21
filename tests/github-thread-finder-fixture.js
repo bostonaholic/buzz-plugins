@@ -102,7 +102,8 @@ const session = {
     if (data.fail) throw Error("Unavailable");
     return filtered(filter.ids ? data.messages : data.aux, filter);
   },
-  async snapshotRead([filter]) {
+  async snapshotRead([filter], { signal }) {
+    if (data.hold) await data.hold(signal);
     data.reads.push(filter);
     if (filter.artifact !== "current") throw Error("Expected current heads");
     return filtered(data.artifacts, filter);
@@ -116,24 +117,17 @@ data.snapshot = {
   viewer: "viewer",
   origin: "https://example.org",
 };
-const close = () => {
-  root.render(null);
-  data.closed = true;
-};
-const mount = (component, props) => {
-  data.closed = false;
-  flushSync(() => root.render(h(component, props)));
-};
-data.page = (ref) =>
-  mount(data.registration.component, { navigation: { target: { route: { params: { ref } } } } });
-data.toolbar = () => mount(data.control.content, { close });
+data.search = (query, scope = { viewer: data.snapshot.viewer, communityOrigin: data.snapshot.origin }) =>
+  data.supplement.search({ query, scope, limit: 8, signal: new AbortController().signal }).items[0];
+data.visit = (target) =>
+  flushSync(() => root.render(h(data.registration.component, { navigation: { target } })));
+data.page = (ref) => data.visit({ route: { params: { ref } } });
 data.unload = () => {
-  flushSync(close);
+  flushSync(() => root.render(null));
   cleanups
     .splice(0)
     .reverse()
     .forEach((fn) => fn());
-  delete data.control;
 };
 data.ctx = {
   react,
@@ -142,9 +136,7 @@ data.ctx = {
     get: (key) =>
       key === "ui" && data.useUI
         ? { Button: ({ shape, size, variant, ...props }) => h("button", { ...props, "data-ui": variant }) }
-        : key === "navigationToolbar" && !data.legacy
-          ? { register: (control) => (data.control = control) }
-          : undefined,
+        : undefined,
   },
   relay: { snapshot: () => data.snapshot, subscribe },
   navigation: {
@@ -153,11 +145,8 @@ data.ctx = {
       return { status: data.openStatus ?? "opened" };
     },
   },
-  shortcuts: { register: (s) => (data.shortcut = s) },
   pages: {
     register: (p) => (data.registration = p),
-    registerQuickView: (q) => (data.quick = q),
-    openQuickView: () => mount(data.quick.component, { close }),
     registerSearchSupplement: (s) => (data.supplement = s),
   },
 };

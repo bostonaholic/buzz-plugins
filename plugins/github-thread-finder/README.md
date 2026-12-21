@@ -4,13 +4,13 @@
 
 [Watch the demo (mp4)](./demo.mp4)
 
-Press **Cmd+Shift+G** on Mac or **Ctrl+Shift+G** elsewhere. Paste a GitHub
-issue or pull request URL. Use ↑ and ↓ to select a result and Enter to open it.
-Expand multiple matches to jump to a particular message. Escape dismisses
-the popup or clears the page input.
+Press **⌘K** (Ctrl+K on Windows or Linux) in Buzz and paste a GitHub issue
+or pull request URL. Press **Enter** when **GitHub Threads** is highlighted.
+Otherwise select it first.
 
-You can also open **GitHub Threads** from Plugins, paste a reference into
-Buzz search, or use the toolbar on Buzz 1.0.21 and later.
+Use ↑ and ↓ on the results page and press Enter to open a conversation.
+Expand multiple matches to jump to a particular message. Paste another
+reference into the field to search again. Escape clears the field.
 
 - Try `acme/rocket#123`, `acme/rocket/pull/123` or `acme/rocket/issues/123`.
   A number alone lacks repository context. Issues and pulls share numbers.
@@ -28,9 +28,11 @@ deletions. Incomplete reads show a warning. Rerun Find to refresh a snapshot.
 
 No host grants or GitHub requests. Pull status comes from the optional GitHub
 plugin's cache. Paste reads the clipboard on click. Copy link writes a Buzz
-message link. The last five references stay in memory until the plugin unloads
-or the account, community, connection or channel list changes. Buzz can retain
-page routes in navigation history.
+message link. When the session is ready, the plugin reads linked Solo chats
+in batches to show hints in Buzz search. Typing uses only in-memory hints.
+They clear on account, community, connection or Solo roster changes and
+unload. Opening a result checks links again. Buzz can retain page routes
+in navigation history.
 
 The demo uses the plugin with simulated Buzz controls, clipboard, relay and
 navigation. From the repository root run `npm ci --ignore-scripts`,

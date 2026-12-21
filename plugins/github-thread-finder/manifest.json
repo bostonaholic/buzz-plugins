@@ -1,6 +1,7 @@
 {
   "id": "bostonaholic.github-thread-finder",
   "name": "GitHub Thread Finder",
+  "description": "Paste a GitHub PR or issue URL into Buzz search (⌘K) to find its chat, thread, or message.",
   "apiVersion": 1,
   "minBuzzVersion": "1.0.19"
 }

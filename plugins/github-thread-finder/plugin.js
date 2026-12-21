@@ -1,4 +1,4 @@
-export const inject = ["react", "pages", "navigation", "relay", "shortcuts"];
+export const inject = ["react", "pages", "navigation", "relay"];
 
 const pluginId = "bostonaholic.github-thread-finder";
 const title = "GitHub Threads";
@@ -208,6 +208,40 @@ function lookup(session, id) {
     : session.channels.list().channels.find((c) => c.id === id);
 }
 
+async function readLinks(session, channels, signal, onLink) {
+  const solo = channels.filter((c) => c.channelType === "solo").map((c) => c.id);
+  for (let i = 0; i < solo.length; i += 100) {
+    signal.throwIfAborted();
+    const page = solo.slice(i, i + 100).filter((id) => /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/.test(id));
+    if (!page.length) continue;
+    const ids = await Promise.all(page.map(linkId));
+    signal.throwIfAborted();
+    const rows = await session.snapshotRead(
+      [{ kinds: [45010], "#h": page, "#d": ids, artifact: "current", limit: 500 }],
+      { signal },
+    );
+    if (rows.length >= 500) throw Error("Incomplete links");
+    for (const id of page) {
+      const row = rows
+        .filter(
+          (e) =>
+            e.kind === 45010 &&
+            tag(e, "h") === id &&
+            tag(e, "type") === "buzz.solo.pr" &&
+            tag(e, "d") === ids[page.indexOf(id)],
+        )
+        .sort(newest)[0];
+      const ref = row && parse(body(row).url);
+      if (ref?.route === "pull")
+        onLink(
+          ref.key,
+          channels.find((c) => c.id === id),
+          row.created_at,
+        );
+    }
+  }
+}
+
 async function find(session, query, signal) {
   const list = session.channels.list();
   const channels = list.channels.filter(available);
@@ -227,36 +261,6 @@ async function find(session, query, signal) {
   for (const c of channels) {
     const topic = evidence([c.name, c.about, c.description].join(" "), query);
     if (topic) group(c).topic = topic;
-  }
-  async function links() {
-    const solo = channels.filter((c) => c.channelType === "solo").map((c) => c.id);
-    for (let i = 0; i < solo.length; i += 100) {
-      signal.throwIfAborted();
-      const page = solo
-        .slice(i, i + 100)
-        .filter((id) => /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/.test(id));
-      if (!page.length) continue;
-      const ids = await Promise.all(page.map(linkId));
-      const rows = await session.snapshotRead(
-        [{ kinds: [45010], "#h": page, "#d": ids, artifact: "current", limit: 500 }],
-        { signal },
-      );
-      if (rows.length >= 500) missing.add("Solo links");
-      for (const id of page) {
-        const row = rows
-          .filter(
-            (e) =>
-              e.kind === 45010 &&
-              tag(e, "h") === id &&
-              tag(e, "type") === "buzz.solo.pr" &&
-              tag(e, "d") === ids[page.indexOf(id)],
-          )
-          .sort(newest)[0];
-        const ref = row && parse(body(row).url);
-        if (ref?.route === "pull" && ref.key === query.key)
-          group(channels.find((c) => c.id === id)).link = row.created_at;
-      }
-    }
   }
   const candidates = new Map();
   const { repo, host, n, base } = query;
@@ -286,7 +290,9 @@ async function find(session, query, signal) {
     missing.add("older messages");
   }
   await Promise.all([
-    links().catch(() => missing.add("Solo links")),
+    readLinks(session, channels, signal, (key, c, time) => {
+      if (key === query.key) group(c).link = time;
+    }).catch(() => missing.add("Solo links")),
     ...terms.map((term) => search(term).catch(() => missing.add("message search"))),
   ]);
   const batches = new Map();
@@ -343,13 +349,37 @@ export function apply(ctx) {
   const ui = ctx.reflect.get("ui") ?? {};
   const subscribers = new Set();
   let version = 0,
-    recent = [],
+    hints = new Map(),
+    warming,
     current = relay.snapshot(),
     disposed = false;
   let unsubscribe;
-  function reset() {
+  const searchListeners = new Set();
+  function warm() {
+    const { session, status, viewer, origin } = current;
+    if (disposed || status !== "ready" || !viewer || !origin || !session.snapshotRead) return;
+    const channels = session.channels.list().channels.filter(available);
+    const controller = (warming = new AbortController());
+    const next = new Map();
+    readLinks(session, channels, controller.signal, (key, c) => next.set(key, c.name)).then(
+      () => {
+        if (controller.signal.aborted || !next.size) return;
+        hints = next;
+        for (const notify of searchListeners) notify();
+      },
+      () => {
+        /* Hints are optional. Opening the page retries the lookup. */
+      },
+    );
+  }
+  function clearHints() {
+    warming?.abort();
+    hints.clear();
+    for (const notify of searchListeners) notify();
+  }
+  function reset(clear = true) {
     version++;
-    recent = [];
+    if (clear) clearHints();
     for (const notify of subscribers) notify();
   }
   function sync() {
@@ -364,26 +394,26 @@ export function apply(ctx) {
   }
   function watch() {
     unsubscribe?.();
-    const fingerprint = () =>
+    const fingerprint = (soloOnly = false) =>
       JSON.stringify(
         current.session.channels
           .list()
-          .channels.map((c) => [
-            c.id,
-            available(c),
-            c.visibility,
-            c.name,
-            c.description,
-            c.about,
-            c.channelType,
-          ]),
+          .channels.filter((c) => !soloOnly || c.channelType === "solo")
+          .sort((a, b) => compareIds(a, b))
+          .map((c) => [c.id, available(c), c.visibility, c.name, c.description, c.about, c.channelType]),
       );
-    let previous = fingerprint();
+    let previous = fingerprint(),
+      solo = fingerprint(true);
+    warm();
     unsubscribe = current.session.channels.subscribeList(() => {
       const next = fingerprint();
       if (next !== previous) {
         previous = next;
-        reset();
+        const nextSolo = fingerprint(true);
+        const changed = nextSolo !== solo;
+        solo = nextSolo;
+        reset(changed);
+        if (changed) warm();
       }
     });
   }
@@ -396,6 +426,7 @@ export function apply(ctx) {
       unsubscribe();
       reset();
       subscribers.clear();
+      searchListeners.clear();
     };
   });
   function pageTarget(scope, ref) {
@@ -405,17 +436,17 @@ export function apply(ctx) {
       pluginId,
       pageId: "finder",
       scope,
-      ...(ref && { route: { version: 1, params: { ref } } }),
+      route: { version: 1, params: { ref } },
     };
   }
-  function button(label, onClick, primary = false, key) {
-    const props = { key, type: onClick ? "button" : "submit", onClick };
+  function button(label, onClick, primary = false) {
+    const props = { type: onClick ? "button" : "submit", onClick };
     return ui.Button
       ? h(ui.Button, { ...props, shape: "control", size: "sm", variant: primary ? "subtle" : "ghost" }, label)
       : h("button", { ...props, "data-primary": primary }, label);
   }
 
-  function Finder({ close, navigation: visit, toolbar }) {
+  function Finder({ navigation: visit }) {
     const [, refresh] = useState(0);
     const initial = useRef({ version, opening: visit?.openingId });
     if (initial.current.opening !== visit?.openingId)
@@ -436,14 +467,12 @@ export function apply(ctx) {
     if (disposed) return null;
     return h(Form, {
       key: JSON.stringify([stamp, ref, visit?.openingId]),
-      close,
-      toolbar,
       stamp,
       initial: initial.current.version === stamp ? ref : undefined,
     });
   }
 
-  function Form({ close, toolbar, stamp, initial }) {
+  function Form({ stamp, initial }) {
     const input = useRef(),
       list = useRef(),
       pending = useRef();
@@ -479,10 +508,6 @@ export function apply(ctx) {
       try {
         const result = await find(session, q, controller.signal);
         if (!live() || controller.signal.aborted) return;
-        recent = [
-          { ...q, linked: result.rows.some((g) => g.tier === 0) },
-          ...recent.filter((r) => r.key !== q.key),
-        ].slice(0, 5);
         setState(result);
       } catch {
         if (live() && !controller.signal.aborted) setState({ failed: true });
@@ -527,6 +552,7 @@ export function apply(ctx) {
         }
         return;
       }
+      announce("");
       try {
         const result = await navigation.open({
           version: 1,
@@ -536,7 +562,6 @@ export function apply(ctx) {
           ...(messageId && { messageId }),
           ...(threadRootId && { threadRootId }),
         });
-        if (result.status === "opened" && live() && !controller.signal.aborted) return close?.();
         if (result.status !== "failed") return;
       } catch {
         /* Keep the finder open for retry. */
@@ -555,7 +580,7 @@ export function apply(ctx) {
 
     function keys(e) {
       if (e.nativeEvent.isComposing) return;
-      if (e.key === "Escape" && !close) {
+      if (e.key === "Escape") {
         change("");
         input.current.focus();
       }
@@ -622,9 +647,9 @@ export function apply(ctx) {
     const pr = query?.route === "pull" && ctx.reflect.get("githubPulls")?.prState(query.ref)?.state;
     return h(
       "section",
-      { className: "gt-finder" + (toolbar ? " gt-toolbar" : close ? " gt-quick" : "") },
+      { className: "gt-finder" },
       h("style", null, styles),
-      !toolbar && h(close ? "h2" : "h1", null, title),
+      h("h1", null, title),
       h(
         "form",
         {
@@ -659,20 +684,7 @@ export function apply(ctx) {
           { role: "alert", id: errorId },
           "Include the owner, repository and number, e.g. acme/rocket#123.",
         ),
-      !value &&
-        !invalid &&
-        h(
-          "div",
-          null,
-          "Paste a GitHub pull request or issue link",
-          recent.length > 0 &&
-            h(
-              "div",
-              { className: "gt-line" },
-              "Recent",
-              recent.map((r) => button(r.label, () => run(r.ref), false, r.key)),
-            ),
-        ),
+      !value && !invalid && h("div", null, "Press ⌘K and paste a GitHub issue or pull request URL."),
       query &&
         h(
           "small",
@@ -708,51 +720,35 @@ export function apply(ctx) {
   pages.register({
     id: "finder",
     title,
-    primary: true,
     component: Finder,
     route: { version: 1, validate: (params) => !!parse(params?.ref) },
   });
-  pages.registerQuickView?.({ id: "finder", title, component: Finder });
-  ctx.shortcuts.register({
-    id: "finder",
-    title,
-    binding: { mod: true, shift: true, key: "g" },
-    run: () => {
-      if (pages.registerQuickView && pages.openQuickView) return pages.openQuickView("finder");
-      return navigation.open(pageTarget()).then(() => {});
-    },
-  });
-  ctx.reflect.get("navigationToolbar")?.register({
-    id: "finder",
-    title,
-    icon: h(
-      "svg",
-      { width: 16, height: 16, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.5 },
-      h("path", { d: "M4 5v6m0-1q8 0 8-5" }),
-      ...[
-        [4, 3],
-        [4, 13],
-        [12, 3],
-      ].map(([cx, cy]) => h("circle", { key: cy + ":" + cx, cx, cy, r: 2 })),
-    ),
-    content: (props) => h(Finder, { ...props, toolbar: true }),
-  });
+  function line(text) {
+    const clean = text.replace(/[\r\n]+/g, " ").trim();
+    return clean.length > 200 ? clean.slice(0, 199) + "…" : clean;
+  }
   pages.registerSearchSupplement?.({
     id: "finder",
     title,
+    subscribe(listener) {
+      searchListeners.add(listener);
+      return () => searchListeners.delete(listener);
+    },
     search({ query, scope, signal, limit }) {
       const q = parse(query);
       if (!q || signal.aborted || !limit || disposed) return { items: [] };
-      const linked =
-        scope.viewer === current.viewer &&
-        scope.communityOrigin === current.origin &&
-        recent.some((r) => r.key === q.key && r.linked);
+      const name =
+        scope.viewer === current.viewer && scope.communityOrigin === current.origin && hints.get(q.key);
+      const kind = q.route === "pull" ? "Pull request" : q.route ? "Issue" : "Issue or PR";
+      const trimmed = query.trim();
       return {
         items: [
           {
             id: "find",
-            label: "Find " + (q.label.length > 187 ? q.label.slice(0, 186) + "…" : q.label) + " in Buzz",
-            ...(linked && { detail: "Linked Solo chat" }),
+            label: trimmed.length <= 200 ? trimmed : line(q.label),
+            detail: line(
+              name ? "Linked Solo chat · " + name + " · Find " + q.label : "Find " + q.label + " · " + kind,
+            ),
             target: pageTarget(scope, q.ref),
           },
         ],
@@ -765,14 +761,12 @@ const styles = `
 .gt-finder{display:flex;flex-direction:column;gap:8px;box-sizing:border-box;width:100%;max-width:720px;
  margin:auto;padding:16px;max-height:100%;color:var(--text-standard,CanvasText);font:14px/1.45 system-ui;
  min-width:0;overflow-wrap:anywhere;user-select:text}
-.gt-finder.gt-toolbar{width:min(400px,100vw - 48px);max-height:65dvh;padding:8px}
-.gt-finder.gt-quick{max-height:65dvh}
-.gt-finder :is(h1,h2,h3,p,ol){margin:0}
+.gt-finder :is(h1,h3,p,ol){margin:0}
 .gt-finder h1{font-size:22px}
-.gt-finder h2{font-size:16px}
 .gt-finder form,.gt-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .gt-finder input,.gt-finder button{font:inherit;color:inherit;background:transparent;border:0;border-radius:6px;padding:5px 8px;min-width:0}
 .gt-finder input{flex:1 1 160px;border:1px solid var(--border-standard,GrayText)}
+.gt-finder input::placeholder{color:var(--text-subtle,light-dark(#525252,#ccc));opacity:1}
 .gt-finder :focus-visible{outline:2px solid var(--border-focus,Highlight);outline-offset:1px}
 .gt-finder button,.gt-finder summary{cursor:pointer}
 .gt-finder button:hover,.gt-finder [data-primary=true],.gt-finder li[aria-current=true],.gt-finder li:hover{background:var(--fill-subtle,color-mix(in srgb,currentColor 7%,transparent))}
