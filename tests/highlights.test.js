@@ -696,3 +696,193 @@ test("message menu, tab, Solo launcher and empty states render accessible outlin
   await page.evaluate(() => { selectGarden(); activate(); selectGarden(); });
   assert.notEqual(await outline(page.getByRole("menuitem", { name: "Remove highlight" })), highlighter);
 });
+
+async function clickGarden(page) {
+  const point = await page.evaluate(() => {
+    const range = document.createRange();
+    range.setStart(bodyText.querySelector("b").firstChild, 3);
+    range.setEnd(bodyText.querySelector("b").firstChild, 9);
+    const rect = range.getBoundingClientRect();
+    return [rect.left + rect.width / 2, rect.top + rect.height / 2];
+  });
+  await page.mouse.click(...point);
+  await page.getByRole("menu", { name: "Highlight actions" }).waitFor();
+}
+
+test("Edit opens a DM launcher, reuses the panel and reveals a filtered highlight", async t => {
+  const page = await pageFor(t);
+  await page.evaluate(() => { channel.channelType = "dm"; show(true); });
+  await saveGarden(page);
+  const original = await page.locator("[data-message-action-anchor]").innerHTML();
+  for (let pass = 0; pass < 2; pass++) {
+    if (pass) await page.getByText("Current thread").click();
+    await clickGarden(page);
+    assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["Edit", "Remove"]);
+    await page.keyboard.press("Enter");
+    await page.locator("li:focus").waitFor();
+    assert.equal(await page.locator("li:focus blockquote").textContent(), "garden");
+    assert.equal(await page.evaluate(() => toggles), 1);
+  }
+  assert.equal(await page.locator("[data-message-action-anchor]").innerHTML(), original);
+  assert.equal(await page.evaluate(() => CSS.highlights.get(registry).priority), -1);
+});
+
+test("Edit requests a matching panel when no launcher is mounted", async t => {
+  const page = await pageFor(t);
+  await page.evaluate(() => { message.threadRootId = "root"; });
+  await saveGarden(page);
+  await clickGarden(page);
+  await page.getByRole("menuitem", { name: "Edit" }).click();
+  await page.locator("li:focus").waitFor();
+  assert.deepEqual(await page.evaluate(() => [
+    requested.channelId, requested.rootId, panel.matches(requested.target), panel.matches("other"),
+  ]), ["room&1", "root", true, false]);
+});
+
+test("menu keys restore focus and Remove deletes only the shortest overlap with Undo", async t => {
+  const page = await pageFor(t);
+  await saveGarden(page);
+  await page.evaluate(() => {
+    select(bodyText.querySelector("b").firstChild, 0, bodyText.querySelector("a").firstChild, 5);
+    activate();
+    show();
+    document.querySelector("[data-message-actions]").focus();
+  });
+  await page.waitForFunction(() => CSS.highlights.get(registry).size === 2);
+  await clickGarden(page);
+  for (const [key, label] of [["ArrowUp", "Remove"], ["ArrowDown", "Edit"]]) {
+    await page.keyboard.press(key);
+    assert.equal(await page.locator(":focus").textContent(), label);
+  }
+  await page.keyboard.press("Escape");
+  await page.locator("[data-message-actions]:focus").waitFor();
+  await clickGarden(page);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Space");
+  assert.deepEqual(await page.locator("blockquote").allTextContents(), ["🌱 garden notes"]);
+  await page.locator("[data-message-actions]:focus").waitFor();
+  await page.getByText("Undo").click();
+  await page.waitForFunction(() => CSS.highlights.get(registry).size === 2);
+});
+
+test("link, double click, right click and drag retain native behavior", async t => {
+  const page = await pageFor(t);
+  await page.evaluate(() => {
+    select(bodyText.querySelector("b").firstChild, 0, bodyText.querySelector("a").firstChild, 5);
+    activate();
+  });
+  await page.waitForFunction(() => CSS.highlights.has(registry));
+  const bold = page.locator("b");
+  const box = await bold.boundingBox();
+  for (const gesture of [
+    () => page.locator("a").click(),
+    () => bold.dblclick(),
+    () => bold.click({ button: "right" }),
+    async () => {
+      await page.mouse.move(box.x + 2, box.y + 5);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width - 2, box.y + 5, { steps: 6 });
+      await page.mouse.up();
+      assert.ok(await page.evaluate(() => getSelection().toString()));
+    },
+  ]) {
+    await page.evaluate(() => getSelection().removeAllRanges());
+    await gesture();
+    await page.waitForTimeout(350);
+    assert.equal(await page.getByRole("menu").count(), 0);
+  }
+});
+
+test("menu dismisses on outside click, scroll, resize, relay switch and unload", async t => {
+  const page = await pageFor(t);
+  await saveGarden(page);
+  for (const dismiss of [
+    () => page.mouse.click(2, 2),
+    () => page.evaluate(() => document.querySelector("section").dispatchEvent(new Event("scroll"))),
+    () => page.setViewportSize({ width: 320, height: page.viewportSize().height }),
+    () => page.evaluate(() => switchTo({ scope: "other" })),
+    () => page.evaluate(() => unload()),
+  ]) {
+    await page.waitForFunction(() => CSS.highlights.has(registry));
+    await clickGarden(page);
+    await dismiss();
+    await page.locator(".bmh-quick-menu").waitFor({ state: "detached" });
+  }
+  assert.equal(await page.evaluate(() => CSS.highlights.has(registry)), false);
+});
+
+test("editing a message dismisses its menu before an action can run", async t => {
+  const page = await pageFor(t);
+  await saveGarden(page);
+  await clickGarden(page);
+  await page.evaluate(() => { bodyText.querySelector("p:last-child").append(" More"); });
+  await page.locator(".bmh-quick-menu").waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem(localStorage.key(0))).items.length), 1);
+});
+
+test("Edit reveals a retained hidden tab and focuses the saved passage", async t => {
+  const page = await pageFor(t);
+  await saveGarden(page);
+  await page.evaluate(() => show());
+  await page.getByText("Current thread").click();
+  await page.locator("li").waitFor({ state: "detached" });
+  await page.evaluate(() => retainPanel());
+  await clickGarden(page);
+  await page.keyboard.press("Enter");
+  await page.locator("li:focus").waitFor();
+  assert.equal(await page.evaluate(() => toggles), 1);
+});
+
+test("Edit never toggles a pressed launcher or steals later composer focus", async t => {
+  const page = await pageFor(t);
+  await saveGarden(page);
+  await page.evaluate(() => { window.pressed = true; show(true); });
+  await clickGarden(page);
+  await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(() => !!(window.toggles || window.requested)), false);
+  await page.evaluate(() => {
+    const composer = document.createElement("input");
+    document.body.append(composer);
+    composer.focus();
+    show();
+  });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  await page.locator("input:focus").waitFor();
+});
+
+test("Edit explains how to open Highlights when no opener is available", async t => {
+  const page = await pageFor(t);
+  await saveGarden(page);
+  await page.evaluate(() => { delete ctx.panels.requestOpen; });
+  await clickGarden(page);
+  await page.keyboard.press("Enter");
+  await page.getByText("Open View highlights from the channel menu to manage this highlight.").waitFor();
+});
+
+test("a fully highlighted paragraph only responds on its text", async t => {
+  const page = await pageFor(t);
+  await page.evaluate(() => {
+    bodyText.innerHTML = "<p>First line</p><p>Mid</p><p>Last line</p>";
+    select(bodyText.firstChild.firstChild, 2, bodyText.lastChild.firstChild, 3);
+    activate();
+  });
+  await page.waitForFunction(() => CSS.highlights.has(registry));
+  const middle = page.getByText("Mid", { exact: true });
+  await middle.click({ position: { x: 240, y: 8 } });
+  await page.waitForTimeout(400);
+  assert.equal(await page.getByRole("menu").count(), 0);
+  await middle.click({ position: { x: 8, y: 8 } });
+  await page.getByRole("menu").waitFor();
+});
+
+test("a stalled panel open expires before a later mount", async t => {
+  const page = await pageFor(t);
+  await saveGarden(page);
+  await page.evaluate(() => { window.pressed = true; show(true); });
+  await clickGarden(page);
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(2100);
+  await page.evaluate(() => show());
+  await page.locator("li").waitFor();
+  assert.equal(await page.locator("li:focus").count(), 0);
+});

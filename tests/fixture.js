@@ -53,7 +53,15 @@ const ctx = {
   },
   reflect: { get: () => window.ui },
   navigation: { open(target) { window.jump = target; return { status: "opened" }; } },
-  panels: { register(panel) { window.panel = panel; } },
+  panels: {
+    register(panel) { window.panel = panel; },
+    requestOpen(request) {
+      if (!panel.matches(request.target)) return false;
+      window.requested = request;
+      window.show();
+      return true;
+    },
+  },
   conversation: {
     registerMessageAction(action) {
       actions.push(action);
@@ -62,6 +70,14 @@ const ctx = {
   },
   effect(setup) { window.cleanup = setup(); },
 };
+const header = createRoot(document.createElement("header"));
+function focusHostTab() {
+  const tab = document.createElement("button");
+  tab.setAttribute("role", "tab");
+  tab.textContent = "Highlights";
+  document.body.append(tab);
+  tab.focus();
+}
 const app = createRoot(document.querySelector("main"));
 const menu = createRoot(document.querySelector("aside"));
 const props = { message, session, close() {} };
@@ -109,6 +125,7 @@ Object.assign(window, {
   },
   unload() {
     flushSync(() => app.render(null));
+    flushSync(() => header.render(null));
     window.cleanup();
     flushSync(() => marker.render(null));
     actions.length = 0;
@@ -116,11 +133,30 @@ Object.assign(window, {
     instructions.clear();
     if (listeners.size || window.views) throw Error("leaked subscription");
   },
+  retainPanel() {
+    window.show();
+    const main = document.querySelector("main");
+    main.hidden = main.inert = true;
+    flushSync(() => header.render(React.createElement(panel.channelLauncher, {
+      context: channelContext, pressed: false, available: () => true,
+      toggle() {
+        window.toggles = (window.toggles ?? 0) + 1;
+        main.hidden = main.inert = false;
+        focusHostTab();
+      },
+    })));
+  },
   show(launcher = false) {
     const component = launcher ? window.panel.channelLauncher : window.panel.component;
     flushSync(() => app.render(React.createElement(component, {
       channelContext, context: channelContext, close() { window.closedPanel = true; },
-      available: () => true, toggle(id) { window.toggled = id; },
+      pressed: !!window.pressed, available: () => true,
+      toggle(id) {
+        window.toggled = id;
+        window.toggles = (window.toggles ?? 0) + 1;
+        window.show();
+        focusHostTab();
+      },
     })));
   },
   switchTo(values) {

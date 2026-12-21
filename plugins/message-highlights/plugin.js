@@ -208,7 +208,8 @@ function makeSelection(state, changed) {
     timer = setTimeout(clear, 30000);
   }
   function pointer(event) {
-    if (event.target.closest?.('[role="menu"]') && holding) return;
+    if (event.target.closest?.(".bmh-quick-menu")) return;
+    if (event.target.closest?.('[role="menu"]:not(.bmh-quick-menu)') && holding) return;
     if (event.button === 2 || event.ctrlKey || event.target.closest?.("[data-message-actions]")) hold();
     else clear();
   }
@@ -223,7 +224,7 @@ function makeSelection(state, changed) {
         encode(pending.body).text !== pending.text) clear();
     else if (holding) {
       if (menu && !menu.isConnected) clear();
-      else menu ??= document.querySelector('[role="menu"]');
+      else menu ??= document.querySelector('[role="menu"]:not(.bmh-quick-menu)');
     }
   }
   return { clear, update, hold, pointer, keyboard, check, get: () => pending };
@@ -235,7 +236,136 @@ function deleted(record, events) {
     event.tags.some(([name, id]) => name === "e" && id === record.messageId));
 }
 
-function paint(items, events, statuses, revisions) {
+// Whole-range rects include the full box of enclosed block elements.
+function textHit(range, x, y) {
+  // A recycled message can detach text endpoints before the next paint.
+  if (range.startContainer.nodeType !== Node.TEXT_NODE || range.endContainer.nodeType !== Node.TEXT_NODE) return;
+  const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+  walker.currentNode = range.startContainer;
+  const fragment = document.createRange();
+  for (let node = walker.currentNode; node; node = walker.nextNode()) {
+    fragment.setStart(node, node === range.startContainer ? range.startOffset : 0);
+    fragment.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
+    for (const rect of fragment.getClientRects()) {
+      if (rect.width && rect.height && x >= rect.left && x <= rect.right &&
+          y >= rect.top && y <= rect.bottom) return rect;
+    }
+    if (node === range.endContainer) break;
+  }
+}
+
+function quickMenu(options, entries, valid, edit, remove) {
+  const interactive = excluded + ',a[href],[role=link],[tabindex]:not([tabindex="-1"]),[data-mention],[data-mention-id],.mention';
+  let active, timer, menu, previous;
+  function reset(restore = false) {
+    clearTimeout(timer);
+    const target = previous;
+    const closing = menu;
+    active = menu = previous = undefined;
+    closing?.remove();
+    if (restore && target?.isConnected) target.focus({ preventScroll: true });
+  }
+  function check() {
+    if (!active) return false;
+    const { body, row, timeline, channel, record, text } = active;
+    if (body.isConnected && body.closest(rowSelector) === row && row?.dataset.messageId === record.messageId &&
+        row.closest(scroller) === timeline && timeline.dataset.channelTimeline === channel &&
+        (channel ? channel === record.channelId : timeline.closest("[data-thread-history-frame]")) &&
+        body.textContent === text && valid(record)) return true;
+    reset();
+    return false;
+  }
+  function hit(event) {
+    if (event.button || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    const body = event.target.closest?.(anchorSelector);
+    const matches = entries(body);
+    if (!matches) return;
+    for (let node = event.target; node !== body; node = node.parentElement)
+      if (node.matches(interactive)) return;
+    const { clientX: x, clientY: y } = event;
+    for (const { range, record, text } of matches) {
+      const rect = textHit(range, x, y);
+      if (!rect) continue;
+      const timeline = body.closest(scroller);
+      if (timeline) return { body, row: body.closest(rowSelector), timeline,
+        channel: timeline.dataset.channelTimeline, record, text, rect, x, y };
+    }
+  }
+  function open() {
+    if (!check() || !document.getSelection()?.isCollapsed) return reset();
+    const { rect, record } = active;
+    menu = document.createElement("div");
+    menu.className = "bmh-quick-menu";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "Highlight actions");
+    function action(label, run) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "bmh-button";
+      button.setAttribute("role", "menuitem");
+      button.textContent = label;
+      button.onclick = () => {
+        if (active?.record !== record || !check()) return;
+        reset(run === remove);
+        run(record);
+      };
+      menu.append(button);
+      return button;
+    }
+    const buttons = [action("Edit", edit), action("Remove", remove)];
+    function focus(button) {
+      for (const item of buttons) item.tabIndex = item === button ? 0 : -1;
+      button.focus({ preventScroll: true });
+    }
+    // WebKit does not focus buttons on click. Keep focus inside until activation.
+    menu.onmousedown = event => {
+      if (event.button === 0 && buttons.includes(event.target)) event.preventDefault();
+    };
+    menu.onkeydown = event => {
+      if (event.key === "Tab") return;
+      event.stopPropagation();
+      if (event.key === "Escape") reset(true);
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        focus(buttons.find(button => button !== event.target));
+      }
+    };
+    menu.addEventListener("focusout", event => {
+      if (menu === event.currentTarget && !menu.contains(event.relatedTarget)) reset();
+    });
+    document.body.append(menu);
+    const { width, height } = menu.getBoundingClientRect();
+    const top = rect.bottom + 6 + height <= innerHeight - 8 ? rect.bottom + 6 : rect.top - height - 6;
+    menu.style.left = Math.max(8, Math.min(rect.left, innerWidth - width - 8)) + "px";
+    menu.style.top = Math.max(8, Math.min(top, innerHeight - height - 8)) + "px";
+    focus(buttons[0]);
+  }
+  document.addEventListener("pointerdown", event => {
+    if (menu?.contains(event.target)) return;
+    reset();
+    active = hit(event);
+    if (active) previous = document.activeElement;
+  }, options);
+  document.addEventListener("click", event => {
+    if (menu || !active) return;
+    const end = hit(event);
+    if (event.detail !== 1 || end?.body !== active.body || end.record !== active.record ||
+        Math.hypot(end.x - active.x, end.y - active.y) > 5 || !document.getSelection()?.isCollapsed)
+      return reset();
+    timer = setTimeout(open, 300);
+  }, options);
+  document.addEventListener("selectionchange", () => {
+    if (!document.getSelection()?.isCollapsed) reset();
+  }, options);
+  document.addEventListener("keydown", () => { if (!menu) reset(); }, options);
+  for (const name of ["contextmenu", "pointercancel", "scroll", "resize", "blur"])
+    window.addEventListener(name, event => {
+      if (name !== "blur" || event.target === window) reset();
+    }, options);
+  return { reset, check };
+}
+
+function paint(items, events, statuses, revisions, hits) {
   const ranges = [];
   const byMessage = new Map();
   let changed = false;
@@ -259,13 +389,20 @@ function paint(items, events, statuses, revisions) {
     const body = row.querySelector(anchorSelector);
     if (!body || body.closest(rowSelector) !== row) continue;
     const content = encode(body);
+    const entries = [];
+    const text = body.textContent;
     for (const item of records) {
       if (channel && item.channelId !== channel) continue;
       const match = resolve(item, content.text, revisions.get(item.messageId)?.editId);
       const range = match.start === undefined ? null : content.range(match.start, match.end);
-      if (range) ranges.push(range);
+      if (range) {
+        ranges.push(range);
+        entries.push({ range, record: item, resolvedLength: match.end - match.start, text });
+      }
       status(item, match.status ?? (range ? undefined : "Unsupported content"));
     }
+    hits.set(body, entries.sort((a, b) => a.resolvedLength - b.resolvedLength ||
+      b.record.createdAt - a.record.createdAt || a.record.id.localeCompare(b.record.id)));
   }
   if (ranges.length) {
     const highlight = new Highlight(...ranges);
@@ -368,6 +505,35 @@ export function apply(ctx) {
   const ui = ctx.reflect.get("ui") ?? {};
   const actions = signal(), panels = signal();
   const statuses = new Map(), revisions = new Map();
+  const launchers = new Map(), mounted = new Map();
+  const panelKey = context => JSON.stringify([context.scope, context.viewer, context.channelId]);
+  const openTarget = "urn:bostonaholic-message-highlights:panel:" + crypto.randomUUID();
+  let hits = new WeakMap(), quick, pendingFocusId, focusTimer;
+  function shown(node) {
+    return node && !node.closest("[hidden],[inert]") && node.getClientRects().length > 0;
+  }
+  function cancelFocus() {
+    clearTimeout(focusTimer);
+    pendingFocusId = undefined;
+  }
+  function clearInteraction() {
+    quick?.reset();
+    hits = new WeakMap();
+    cancelFocus();
+  }
+  function edit(record) {
+    const id = panelKey({ scope: state.scope, viewer: state.viewer, channelId: record.channelId });
+    const launcher = launchers.get(id);
+    cancelFocus();
+    pendingFocusId = record.id;
+    focusTimer = setTimeout(cancelFocus, 2000);
+    if (shown(mounted.get(id)) || launcher?.pressed) return panels.notify();
+    if (launcher?.available()) return launcher.toggle(record.channelId);
+    if (typeof ctx.panels.requestOpen === "function" && ctx.panels.requestOpen({ target: openTarget, channelId: record.channelId,
+      ...(record.threadRootId && { rootId: record.threadRootId }) })) return;
+    cancelFocus();
+    notify("Open View highlights from the channel menu to manage this highlight.");
+  }
   const reads = new Set();
   const selection = makeSelection(current, actions.notify);
   let state, key, items = [], frame, stopView, view, dismiss, disposed = false;
@@ -386,7 +552,11 @@ export function apply(ctx) {
     frame = requestAnimationFrame(() => {
       frame = undefined;
       selection.check();
-      if (supported && current() && paint(items, view?.snapshot().events ?? [], statuses, revisions)) panels.notify();
+      if (supported && current()) {
+        hits = new WeakMap();
+        if (paint(items, view?.snapshot().events ?? [], statuses, revisions, hits)) panels.notify();
+        quick.check();
+      }
     });
   }
 
@@ -412,6 +582,7 @@ export function apply(ctx) {
   }
 
   function load() {
+    clearInteraction();
     for (const close of reads) close();
     selection.clear();
     dismiss?.();
@@ -515,6 +686,10 @@ export function apply(ctx) {
     document.head.append(style);
     const controller = new AbortController();
     const options = { capture: true, signal: controller.signal };
+    for (const name of ["pointerdown", "keydown"]) document.addEventListener(name, cancelFocus, options);
+    quick = quickMenu(options, body => hits.get(body),
+      record => current() && items.includes(record) && statuses.get(record.id) !== "Deleted",
+      edit, record => save(record, true));
     document.addEventListener("selectionchange", selection.update, options);
     document.addEventListener("pointerdown", selection.pointer, options);
     document.addEventListener("contextmenu", selection.hold, options);
@@ -523,17 +698,21 @@ export function apply(ctx) {
       if (event.key === key || event.key === null) load();
     }, options);
     const observer = new MutationObserver(changes => {
+      quick.check();
+      if (pendingFocusId && changes.some(change =>
+        change.attributeName === "hidden" || change.attributeName === "inert")) panels.notify();
       if (selection.get() || (items.length && changes.some(change =>
         change.target.parentElement?.closest(scroller) || change.target.matches?.(scroller) ||
         [...change.addedNodes, ...change.removedNodes].some(node =>
           node.matches?.(scroller) || node.querySelector?.(scroller))))) schedule();
     });
     observer.observe(document.body, { childList: true, subtree: true, characterData: true,
-      attributes: true, attributeFilter: ["data-message-id", "data-channel-timeline", "hidden", "aria-hidden"] });
+      attributes: true, attributeFilter: ["data-message-id", "data-channel-timeline", "hidden", "inert", "aria-hidden"] });
     const unsubscribe = ctx.relay.subscribe(load);
     load();
     return () => {
       disposed = true;
+      clearInteraction();
       for (const close of reads) close();
       controller.abort();
       observer.disconnect();
@@ -765,7 +944,7 @@ export function apply(ctx) {
     const date = new Date(record.messageCreatedAt * 1000);
     const when = date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
     const suffix = " for " + author + ", " + when;
-    return h("li", null,
+    return h("li", { "data-highlight-id": record.id, tabIndex: -1 },
       h("div", { className: "bmh-flex bmh-meta" },
         h("strong", null, author), h("time", { dateTime: date.toISOString() }, when),
         threadRootId && h("span", null, "Thread"),
@@ -783,6 +962,28 @@ export function apply(ctx) {
     const [filter, setFilter] = React.useState("all");
     const container = React.useRef(null);
     const focus = React.useRef(null);
+    const id = panelKey(context);
+    React.useLayoutEffect(() => {
+      mounted.set(id, container.current);
+      return () => { mounted.delete(id); };
+    }, [id]);
+    React.useLayoutEffect(() => {
+      if (!pendingFocusId || !shown(container.current) || !inScope(context) ||
+          !items.some(r => r.id === pendingFocusId && r.channelId === context.channelId)) return;
+      const row = [...container.current.querySelectorAll("[data-highlight-id]")]
+        .find(node => node.dataset.highlightId === pendingFocusId);
+      if (!row) return setFilter("all");
+      row.scrollIntoView({ block: "nearest" });
+      // Buzz focuses its tab after the child panel's layout effects.
+      const frame = requestAnimationFrame(() => {
+        if (pendingFocusId !== row.dataset.highlightId || !shown(row) || !inScope(context)) return;
+        cancelFocus();
+        const active = document.activeElement;
+        if (!active?.isContentEditable && !active?.matches("input, textarea, [role=textbox]"))
+          row.focus({ preventScroll: true });
+      });
+      return () => cancelAnimationFrame(frame);
+    });
     React.useLayoutEffect(() => {
       if (focus.current === null) return;
       const buttons = container.current.querySelectorAll(".bmh-remove button");
@@ -830,11 +1031,17 @@ export function apply(ctx) {
   }
 
   ctx.panels.register({
-    id: "highlights", title: "Highlights", matches: () => false,
+    id: "highlights", title: "Highlights", matches: target => target === openTarget,
     inline: false, channelPlacement: "tab", tabIcon: Highlighter,
     channelMenu: { label: "View highlights", eligible: channel => !channel.cached },
     channelLauncher({ context, pressed, toggle, available }) {
       React.useSyncExternalStore(panels.subscribe, panels.snapshot);
+      React.useEffect(() => {
+        if (!context) return;
+        const id = panelKey(context);
+        launchers.set(id, { pressed, toggle, available });
+        return () => { launchers.delete(id); };
+      }, [context, pressed, toggle, available]);
       if (!inScope(context)) return null;
       const channel = state.session.channels.list().channels.find(c => c.id === context.channelId);
       if (channel?.channelType !== "solo" || channel.cached || channel.archived) return null;
@@ -890,6 +1097,15 @@ const styles = `
 .bmh-button:hover, .bmh-button[data-variant=subtle] { background: var(--fill-subtle, #8882); }
 .bmh-button[aria-pressed=true] { border-color: currentColor; }
 .bmh-button:focus-visible { outline: 2px solid var(--border-focus, currentColor); outline-offset: 2px; }
+.bmh li:focus { outline: 2px solid var(--border-focus, currentColor); outline-offset: -2px; }
+.bmh-quick-menu {
+  position: fixed; z-index: 9999; box-sizing: border-box; min-width: min(144px, 100vw - 16px);
+  padding: 4px; border-radius: 8px; border: 1px solid var(--border-standard, #8885);
+  background: var(--bg-surface, Canvas); color: var(--text-standard, CanvasText);
+}
+.bmh-quick-menu .bmh-button { display: block; width: 100%; text-align: left; }
+.bmh-quick-menu .bmh-button:focus { background: var(--fill-subtle, #8882); }
+.bmh-quick-menu .bmh-button:last-child { color: light-dark(#a12720, #ffb4ab); }
 .bmh-notice {
   position: fixed; inset-block-end: 16px; inset-inline-start: 16px; max-width: calc(100% - 32px);
   z-index: 9999; color: CanvasText; background: Canvas; padding: 12px; border: 1px solid; border-radius: 8px;
@@ -898,5 +1114,7 @@ const styles = `
 @media (forced-colors: active) {
   ::highlight(bostonaholic-message-highlights) { background-color: Mark; color: MarkText; text-decoration: underline double; }
   .bmh blockquote { border-color: CanvasText; }
+  .bmh-quick-menu .bmh-button:last-child { color: CanvasText; }
+  .bmh-quick-menu .bmh-button:focus { background: Highlight; color: HighlightText; }
 }
 `;

@@ -21,6 +21,11 @@ Browse. Review the code before enabling it. No build or host grants are needed.
 5. Choose **Remove** in the list or reselect the exact passage and choose
    **Remove highlight**. Use **Undo** to restore it.
 
+Click highlighted text in chat or a thread. **Edit** opens the Highlights
+sidebar and focuses the saved passage. **Remove** deletes it immediately
+with **Undo**. Links keep their usual behavior. Use ↑ or ↓ to switch actions
+and Escape to dismiss the menu.
+
 ## Ask your agent
 
 Ask your agent to “highlight ‘Plant in spring’ in this reply” or “remove my
