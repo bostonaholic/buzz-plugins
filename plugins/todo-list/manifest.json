@@ -1,0 +1,8 @@
+{
+  "id": "bostonaholic.todo-list",
+  "name": "Shared To-Do List",
+  "apiVersion": 1,
+  "minBuzzVersion": "1.0.19",
+  "description": "A to-do list you share with your agents. Each item has a short title and a link to a message.",
+  "discovery": { "category": "productivity", "tags": ["tasks", "agents"] }
+}

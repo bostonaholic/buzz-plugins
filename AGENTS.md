@@ -33,6 +33,7 @@ To record Persistent Highlights from the repository root, run
 `node scripts/capture-highlights.mjs frames` with a new directory. Review
 `frames/demo.mp4` and `frames/demo-poster.png` before copying both into
 the plugin folder. The recording runs the plugin in a simulated Buzz host.
+For Shared To-Do List, run `node scripts/capture-todo-list.mjs <new-directory>` outside the tracked output paths.
 
 Use Node 22+, FFmpeg with libx264 and ffprobe, and Python 3.11+ in a virtual
 environment. Create it with `python3 -m venv .venv` and activate it with

@@ -1,0 +1,93 @@
+import "../tests/todo-fixture.js";
+import { apply } from "../plugins/todo-list/plugin.js";
+
+document.body.innerHTML = `
+<style>
+body {margin:0; background:#f3f4f6; color:#20252b; font:16px system-ui;
+  --text-subtle:#485668; --border-standard:#dde1e5; --fill-subtle:#f6f8fa}
+article {width:840px; margin:130px auto; background:white; border:1px solid #ddd; border-radius:18px;
+  overflow:hidden; box-shadow:0 12px 38px #1e293b10; min-height:480px; zoom:1.15}
+nav {display:flex; gap:12px; background:#fafafa; padding:16px 32px; border-bottom:1px solid #ddd}
+nav button {font:500 15px system-ui; border:none; border-radius:8px; background:transparent; padding:8px 16px}
+nav button[aria-current] {color:#135344; background:#e0efe9}
+aside {padding:34px 88px}
+p {margin:6px 0 14px}
+small {color:#17634f}
+section.btl ul {border:1px solid #dde1e5; border-radius:12px; overflow:hidden}
+input {accent-color:#17634f}
+aside div {position:relative; margin-bottom:24px; padding:12px; border-left:3px solid transparent}
+aside div.selected {background:#f1f7f5; border-color:#17634f}
+aside button {position:absolute; right:12px; top:12px; font:500 15px system-ui; border:1px solid #dde1e5;
+  border-radius:8px; padding:6px 12px; background:white; color:inherit}
+aside #action {top:50px; padding:12px 20px; box-shadow:0 3px 14px #18202a18}
+body > svg {position:fixed;z-index:1100;pointer-events:none;filter:drop-shadow(0 2px 2px #0003)}
+</style>
+<article><nav><button># studio</button><button>To-Do List <span data-badge></span></button></nav>
+<aside><div><b>Studio agent</b><p>Please review the proof.</p><small></small></div>
+<div hidden><b>Studio agent</b><p>Approve release notes</p>
+<button id="menu" aria-label="Message menu">•••</button><button id="action" hidden></button></div></aside>
+<main hidden></main></article>
+<svg width="25" height="32"><path d="M2 2L3 26L9 20L14 30L19 28L14 18L23 17Z" fill="#18202a" stroke="white" stroke-width="2"/></svg>`;
+const $ = selector => document.querySelector(selector);
+const tab = $("nav button:last-child"), cursor = $("svg");
+function showList(show) {
+  $("main").hidden = !show;
+  $("aside").hidden = show;
+  tab.toggleAttribute("aria-current", show);
+  $("nav button").toggleAttribute("aria-current", !show);
+}
+tab.onclick = () => showList(true);
+ctx.navigation.open = async target => {
+  if (target.messageId !== first || target.channelId !== room) throw Error("Incorrect target");
+  showList(false);
+  $("aside div").className = "selected";
+  return { status: "opened" };
+};
+showList(false);
+apply(ctx);
+const [action] = window.actions;
+const message = { ...messages.get(second).target, content: $("aside div:last-child p").textContent };
+$("#menu").onclick = () => {
+  if (!action.matches(message, relay.session)) throw Error("Missing message action");
+  $("#action").textContent = action.title;
+  $("#action").hidden = false;
+};
+$("#action").onclick = () => {
+  $("#action").hidden = true;
+  showAction(message);
+};
+let x = 900, y = 570;
+function move(target, remaining) {
+  const rect = target.getBoundingClientRect();
+  x += (rect.x + rect.width / 2 - x) / remaining;
+  y += (rect.y + rect.height / 2 - y) / remaining;
+}
+window.frameAt = async frame => {
+  if (frame === 25) {
+    const item = await add("Review proof", first);
+    if (item.status !== "added") throw Error("Agent add failed");
+    $("small").textContent = "Added to To-Do List · " + item.title;
+  }
+  if (frame === 45) $("aside div:last-child").hidden = false;
+  if (frame === 130 && $('[role="dialog"] input').value !== message.content) throw Error("Wrong suggestion");
+  if (frame === 170 && ($('[role="dialog"]') || action.matches(message, relay.session))) throw Error("Owner add failed");
+  const actions = [[80, $("#menu")], [115, $("#action")], [165, $('button[type="submit"]')],
+    [205, tab], [260, $("li:last-child")], [320, tab], [370, $("li:last-child input")]];
+  for (const [end, target] of actions) {
+    if (frame >= end - 32 && frame <= end) move(target, end - frame + 1);
+    if (frame === end) document.elementFromPoint(x, y).click();
+  }
+  if ([40, 180, 400].includes(frame) && $("[data-badge]").textContent !== (frame === 180 ? "2" : "1"))
+    throw Error("Unexpected undone count");
+  if (frame === 265 && $("aside").hidden) throw Error("Navigation failed");
+  if (frame > 375 && frame < 405) { x -= 4; y += 3; }
+  cursor.style.left = x + "px";
+  cursor.style.top = y + "px";
+  if (frame === 393 && ($(".btl-done") || !$("li:last-child input").checked))
+    throw Error("Completed row moved too soon");
+  if (frame === 449 && (!$(".btl-done input").checked || $("li input").checked ||
+      $("h2").textContent !== "Done" || $(".btl-done a").textContent !== "Review proof" ||
+      $('ul[aria-label="To-do"] a').textContent !== "Approve release notes" ||
+      document.querySelectorAll("li .btl-link").length !== 2 || !(await list())[1].completed))
+    throw Error("Unexpected final list");
+};

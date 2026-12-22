@@ -5,6 +5,7 @@ Each folder under `plugins/` is a standalone package. No build is required.
 
 [Persistent Highlights](plugins/message-highlights/) saves selected passages on this
 device and links back to the original messages.
+[Shared To-Do List](plugins/todo-list/) lets agents request your review with a title and a message link.
 
 To try a local package, open Settings → Plugins → Manage plugins → Add →
 Browse. Choose the folder containing `manifest.json` and `plugin.js`.

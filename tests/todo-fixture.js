@@ -1,0 +1,88 @@
+import * as react from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+
+const listeners = new Set(), tools = {}, instructions = [], pages = [], cleanups = [];
+const messages = new Map(), channels = new Map(), opened = [];
+const room = "studio", first = "a".repeat(64), second = "b".repeat(64);
+function register(channelId, id) {
+  channels.set(channelId, { id: channelId, visibility: "private", members: ["owner", "agent"] });
+  messages.set(id, { target: { channelId, id, delivery: "accepted" }, status: "ready", targetStatus: "ready",
+    event: { id, kind: 9, tags: [["h", channelId]] } });
+}
+register(room, first);
+register(room, second);
+const relay = {
+  viewer: "owner", origin: location.origin, status: "ready", scope: "one",
+  session: {
+    channels: { get: id => channels.get(id) },
+    thread(channel, id, options) {
+      if (!options.exact || channel !== context.channel) throw Error("Wrong lookup");
+      window.views++;
+      return { snapshot: () => messages.get(id), refresh: async () => window.refreshGate?.promise, dispose: () => window.views-- };
+    },
+  },
+};
+const client = { owner: relay.viewer, communityOrigin: relay.origin, pubkey: "agent",
+  effectiveEdit: async id => messages.get(id).event };
+const context = { channel: room };
+const actions = [];
+const h = react.createElement;
+const hostUI = {
+  Dialog({ open, onOpenChange, title, size, actions, children }) {
+    return open && h("div", { role: "dialog", "aria-label": title, "data-size": size,
+      onKeyDown: e => { if (e.key === "Escape") onOpenChange(false); },
+      onClick: e => { if (e.target === e.currentTarget) onOpenChange(false); } }, children, actions);
+  },
+  Field: ({ label, children, error }) => h("label", { className: "host-field" }, label, children,
+    error && h("span", { role: "alert" }, error)),
+  Input: ({ value, onValueChange, maxLength, placeholder, "aria-label": label }) =>
+    h("input", { value, maxLength, placeholder, "aria-label": label, onChange: e => onValueChange(e.target.value) }),
+  Button: ({ variant, type, form, onClick, children, "aria-label": label }) =>
+    h("button", { "data-variant": variant, type, form, onClick, "aria-label": label }, children),
+};
+let root, badgeRoot, actionRoot;
+function showAction(message, session = relay.session) {
+  const [action] = actions;
+  if (!action.matches(message, session)) throw Error("Unavailable action");
+  actionRoot ??= createRoot(document.body.appendChild(document.createElement("div")));
+  flushSync(() => actionRoot.render(h(action.component, { message, session, close: () => actionRoot.render(null) })));
+}
+const ctx = {
+  react, reflect: { get: () => undefined },
+  effect: start => cleanups.push(start()),
+  relay: { snapshot: () => relay, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } },
+  conversation: { registerMessageAction(action) { actions.push(action); } },
+  pages: { register(page) {
+    pages.push(page);
+    root = createRoot(document.querySelector("main"));
+    badgeRoot = createRoot(document.querySelector("[data-badge]"));
+    flushSync(() => {
+      root.render(react.createElement(page.component));
+      if (page.badge) badgeRoot.render(react.createElement(page.badge));
+    });
+  } },
+  navigation: { async open(target) { opened.push(target); return { status: "opened" }; } },
+  agents: {
+    addTool(tool) { tools[tool.name] = tool; },
+    addInstructions(value) { instructions.push(value); },
+  },
+};
+function unload() {
+  actionRoot?.unmount();
+  actionRoot = undefined;
+  actions.length = 0;
+  badgeRoot.unmount();
+  root.unmount();
+  cleanups.splice(0).reverse().forEach(fn => fn());
+  for (const name of Object.keys(tools)) delete tools[name];
+  pages.length = instructions.length = 0;
+}
+Object.assign(window, {
+  actions, showAction, hostUI, flushSync, ctx, client, context, relay, listeners, messages, channels, register, first, second, room, tools, pages,
+  opened, instructions, unload, views: 0, notifyRelay: () => listeners.forEach(fn => fn()),
+  add: async (title = "Review proof", message_id = first) =>
+    JSON.parse(await tools.todo_list_add.call(client, context, { title, message_id })),
+  list: async () => JSON.parse(await tools.todo_list_list.call(client, context, {})).items,
+  store: () => JSON.parse(localStorage.getItem(localStorage.key(0))),
+});

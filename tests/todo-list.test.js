@@ -1,0 +1,742 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { buildSync } from "esbuild";
+import { chromium } from "playwright";
+
+const source = readFileSync("plugins/todo-list/plugin.js", "utf8");
+const fixture = buildSync({ entryPoints: ["tests/todo-fixture.js"], bundle: true, write: false }).outputFiles[0].text;
+let browser;
+before(async () => { browser = await chromium.launch(); });
+after(async () => { await browser.close(); });
+
+async function pageFor(t, options) {
+  const page = await browser.newPage(options);
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+  t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
+  page.setDefaultTimeout(3000);
+  await page.route("**/*", route => route.fulfill({ contentType: "text/html",
+    body: "<!doctype html><meta charset=utf-8><nav data-badge></nav><main></main>" }));
+  await page.goto("https://example.org/");
+  await page.addScriptTag({ content: fixture });
+  await page.evaluate(async code => {
+    const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    const plugin = await import(url);
+    URL.revokeObjectURL(url);
+    window.load = () => plugin.apply(ctx);
+    load();
+  }, source);
+  return page;
+}
+
+test("activation and empty page", async t => {
+  const p = await pageFor(t);
+  assert.deepEqual(await p.evaluate(() => [
+    pages.map(({ id, primary }) => [id, primary]), Object.keys(tools).sort(),
+    Object.values(tools).every(tool => tool.inputSchema.additionalProperties === false),
+    instructions.length, instructions[0].id, new Blob([instructions[0].text]).size <= 700,
+  ]), [[["main", true]], ["todo_list_add", "todo_list_list"], true, 1, "todo-list", true]);
+  assert.equal(await p.evaluate(() => typeof pages[0].badge), "function");
+  assert.equal(await p.locator("nav").innerHTML(), "");
+  await p.getByText("No to-dos yet").waitFor();
+});
+
+test("add stores only the request and message coordinates", async t => {
+  const p = await pageFor(t);
+  const result = await p.evaluate(() => add(" Review proof "));
+  assert.equal(result.status, "added");
+  assert.equal(result.title, "Review proof");
+  assert.deepEqual(await p.evaluate(() => Object.keys(store().items[0]).sort()),
+    ["channelId", "completed", "createdAt", "id", "messageId", "title"]);
+  await p.getByText("Review proof", { exact: true }).waitFor();
+  assert.equal(await p.getByRole("link").getAttribute("href"), result.link);
+});
+
+test("single line, code points and exact arguments", async t => {
+  const p = await pageFor(t);
+  for (const title of ["", " ", "x".repeat(61), "a\nb", "a\u0001", 1,
+    "\u200b", "a\u200fb", "\u202eproof", "\u2060", "\u2065", "\u206f", "\ufeffProof", "\ufe0f", "\u2800"])
+    await assert.rejects(p.evaluate(value => add(value), title), /Title must be one line/);
+  await assert.rejects(p.evaluate(() => tools.todo_list_add.call(client, context, { title: "a" })), /Invalid to-do arguments/);
+  await assert.rejects(p.evaluate(() => tools.todo_list_add.call(client, context,
+    { wrong: "a", message_id: first })), /Invalid to-do arguments/);
+  await assert.rejects(p.evaluate(() => tools.todo_list_add.call(client, context,
+    { title: "a", message_id: first, channel_id: room })), /Invalid to-do arguments/);
+  assert.equal(await p.evaluate(() => localStorage.length), 0);
+  await p.evaluate(() => add("x".repeat(60)));
+  await p.evaluate(() => add("🌱".repeat(60), second));
+});
+
+test("exact target and revision verification", async t => {
+  const p = await pageFor(t);
+  await assert.rejects(p.evaluate(() => add("Proof", "bad")), /Invalid to-do arguments/);
+  for (const patch of [{ target: { channelId: "elsewhere" } }, { targetStatus: "loading" },
+    { target: { delivery: "pending" } }, { event: { tags: [["h", "elsewhere"]] } },
+    { event: { kind: 40003 } }, { target: { editId: "c".repeat(64) } }, { missing: true }]) {
+    await assert.rejects(p.evaluate(value => {
+      register(room, first);
+      const message = messages.get(first);
+      if (value.missing) delete client.effectiveEdit;
+      if (value.targetStatus) message.targetStatus = value.targetStatus;
+      Object.assign(message.target, value.target);
+      Object.assign(message.event, value.event);
+      return add();
+    }, patch), patch.missing ? /Buzz cannot verify this message/ :
+      patch.event || patch.target?.editId ? /Could not verify the current message revision/ : /Message unavailable/);
+  }
+  assert.deepEqual(await p.evaluate(() => [localStorage.length, views]), [0, 0]);
+});
+
+test("context, identity, membership and recheck after refresh", async t => {
+  const p = await pageFor(t);
+  for (const [patch, error] of [
+    [{ context: {} }, /Ask in a Buzz channel or thread/],
+    [{ client: { owner: "other" }, channel: { members: ["owner", "agent", "other"] } }, /active community/],
+    [{ client: { communityOrigin: "other" } }, /active community/],
+    [{ client: { pubkey: "owner" } }, /active community/],
+    [{ channel: { cached: true } }, /Channel access is unconfirmed/],
+    [{ channel: { members: ["owner"] } }, /need access to the channel/],
+    [{ channel: { viewerMembership: { pubkey: "owner", joined: false } } }, /need access to the channel/],
+  ]) {
+    await assert.rejects(p.evaluate(value => {
+      register(room, first);
+      Object.assign(channels.get(room), value.channel);
+      return tools.todo_list_add.call({ ...client, ...value.client }, value.context ?? context,
+        { title: "Proof", message_id: first });
+    }, patch), error);
+  }
+  await assert.rejects(p.evaluate(() => {
+    register(room, first);
+    const pending = add();
+    channels.get(room).pending = true;
+    return pending;
+  }), /Channel access is unconfirmed/);
+  await assert.rejects(p.evaluate(() => {
+    register(room, first);
+    const pending = add();
+    relay.viewer = "other";
+    return pending;
+  }), /active community/);
+  assert.equal(await p.evaluate(() => localStorage.length), 0);
+});
+
+test("dedupe open items only", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => add());
+  const duplicate = await p.evaluate(() => add("New title"));
+  assert.equal(duplicate.status, "existing");
+  assert.equal(duplicate.title, "Review proof");
+  assert.equal(await p.evaluate(() => store().items.length), 1);
+  await p.getByRole("checkbox").check();
+  assert.equal((await p.evaluate(() => add())).status, "added");
+});
+
+test("thread comes from verified reply only", async t => {
+  const p = await pageFor(t);
+  const result = await p.evaluate(async () => {
+    messages.get(first).target.threadRootId = second;
+    messages.get(second).target.threadRootId = second;
+    const reply = await add();
+    await add("Root", second);
+    return [new URL(reply.link).searchParams.get("thread"), store().items.map(i => Object.hasOwn(i, "threadRootId"))];
+  });
+  assert.deepEqual(result, ["b".repeat(64), [false, true]]);
+});
+
+test("the title and row padding open the message while controls stay independent", async t => {
+  const p = await pageFor(t);
+  const item = await p.evaluate(() => add());
+  const row = p.getByRole("listitem");
+  assert.doesNotMatch(await row.innerText(), /Open message/);
+  const title = row.getByRole("link", { name: item.title, exact: true });
+  assert.equal(await title.getAttribute("href"), item.link);
+  await title.click({ position: { x: 12, y: 10 } });
+  assert.equal(await p.evaluate(() => opened.length), 1);
+  await row.click({ position: { x: 4, y: 4 } });
+  assert.deepEqual(await p.evaluate(() => opened.map(target => target.messageId)), ["a".repeat(64), "a".repeat(64)]);
+  await row.getByRole("checkbox").check();
+  assert.equal(await title.evaluate(el => getComputedStyle(el).textDecorationLine), "line-through");
+  await row.getByRole("button").click();
+  assert.deepEqual(await p.evaluate(() => [opened.length, store().items.length]), [2, 0]);
+});
+
+test("row supports keyboard navigation and separate touch targets", async t => {
+  const p = await pageFor(t, { hasTouch: true, viewport: { width: 320, height: 568 } });
+  await p.evaluate(() => add());
+  for (const target of ["label", "a", "button"]) {
+    const box = await p.locator("li " + target).boundingBox();
+    assert.ok(box.width >= 44 && box.height >= 44, target);
+    await p.keyboard.press("Tab");
+    assert.equal(await p.evaluate(() => document.activeElement.tagName), target === "label" ? "INPUT" : target.toUpperCase());
+    assert.equal(await p.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), "solid");
+    if (target === "a") await p.keyboard.press("Enter");
+  }
+  assert.equal(await p.evaluate(() => opened.length), 1);
+  await p.locator("li label").tap({ position: { x: 4, y: 4 } });
+  assert.equal(await p.getByRole("checkbox").isChecked(), true);
+  await p.getByRole("button").tap();
+  assert.deepEqual(await p.evaluate(() => [opened.length, store().items.length]), [1, 0]);
+});
+
+test("owner check, uncheck, navigation, failure and removal focus", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => add());
+  for (const value of [true, false]) {
+    await p.getByRole("checkbox").setChecked(value);
+    assert.equal(await p.evaluate(() => store().items[0].completed), value);
+  }
+  await p.getByRole("link").click();
+  assert.deepEqual(await p.evaluate(() => opened[0]), { version: 1, kind: "conversation",
+    scope: { viewer: "owner", communityOrigin: "https://example.org" }, channelId: "studio", messageId: "a".repeat(64) });
+  await p.evaluate(() => { ctx.navigation.open = async () => ({ status: "failed" }); });
+  await p.getByRole("link").click();
+  await p.locator("li [role=alert]").waitFor();
+  await p.evaluate(() => add("Notes", second));
+  await p.getByRole("button").first().click();
+  assert.equal(await p.evaluate(() => document.activeElement.type), "checkbox");
+  await p.getByRole("button").click();
+  assert.deepEqual(await p.evaluate(() => [store().items, document.activeElement.tagName]), [[], "H1"]);
+});
+
+test("list reflects completion, newest first, and drops inaccessible channels", async t => {
+  const p = await pageFor(t);
+  const proof = await p.evaluate(() => add());
+  await p.getByRole("checkbox").check();
+  const notes = await p.evaluate(() => {
+    context.channel = "private";
+    register(context.channel, second);
+    return add("Notes", second);
+  });
+  assert.deepEqual(await p.evaluate(() => list()), [
+    { title: "Notes", completed: false, link: notes.link }, { title: "Review proof", completed: true, link: proof.link },
+  ]);
+  assert.deepEqual(await p.evaluate(() => {
+    context.channel = room;
+    channels.get("private").members = ["owner"];
+    return list();
+  }), [{ title: "Review proof", completed: true, link: proof.link }]);
+});
+
+test("viewer and origin isolation", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => add());
+  for (const field of ["viewer", "origin"]) {
+    await p.evaluate(key => { relay[key] = "other"; notifyRelay(); }, field);
+    await p.getByText("No to-dos yet").waitFor();
+    assert.equal(await p.locator("nav").innerHTML(), "");
+    await p.evaluate(key => { relay[key] = key === "origin" ? location.origin : "owner"; notifyRelay(); }, field);
+    await p.getByRole("checkbox").waitFor();
+    assert.equal(await p.locator("nav").textContent(), "1");
+  }
+});
+
+test("unload closes active views and invalidates retained tools, reload restores items", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(async () => {
+    await add();
+    window.old = tools.todo_list_list;
+    window.refreshGate = Promise.withResolvers();
+    window.pending = add("Notes", second);
+  });
+  assert.equal(await p.evaluate(() => views), 1);
+  assert.equal(await p.evaluate(() => { unload(); return views; }), 0);
+  await assert.rejects(p.evaluate(() => {
+    refreshGate.resolve();
+    return pending;
+  }), /active community/);
+  assert.deepEqual(await p.evaluate(() => store().items.map(i => i.title)), ["Review proof"]);
+  assert.deepEqual(await p.evaluate(() => [views, listeners.size, Object.keys(tools).length,
+    instructions.length, document.querySelectorAll("style").length]), [0, 0, 0, 0, 0]);
+  await p.evaluate(() => load());
+  await assert.rejects(p.evaluate(() => old.call(client, context, {})), /active community/);
+  await p.getByText("Review proof").waitFor();
+});
+
+test("unreadable store, quota and capacity do not destroy records", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(async () => {
+    await add();
+    window.key = localStorage.key(0);
+    window.original = localStorage.getItem(key);
+    localStorage.setItem(key, "{");
+    notifyRelay();
+  });
+  await p.getByRole("alert").waitFor();
+  await assert.rejects(p.evaluate(() => add()));
+  assert.equal(await p.evaluate(() => localStorage.getItem(key)), "{");
+  await p.evaluate(() => { localStorage.setItem(key, original); });
+  await p.getByText("Retry").click();
+  await p.getByRole("checkbox").waitFor();
+  await assert.rejects(p.evaluate(() => {
+    window.write = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => { throw new DOMException("full", "QuotaExceededError"); };
+    return add("Notes", second);
+  }), /full/);
+  assert.equal(await p.evaluate(() => localStorage.getItem(key) === original), true);
+  await assert.rejects(p.evaluate(() => {
+    Storage.prototype.setItem = write;
+    const data = store();
+    data.items = Array.from({ length: 500 }, () => ({ ...data.items[0], id: crypto.randomUUID(), completed: true }));
+    localStorage.setItem(key, JSON.stringify(data));
+    return add("Notes", second);
+  }), /list is full/);
+  assert.equal(await p.evaluate(() => store().items.length), 500);
+});
+
+test("markup stays text at compact and desktop widths", async t => {
+  const p = await pageFor(t);
+  const title = "<img src=x>" + "a".repeat(49);
+  await p.evaluate(value => add(value), title);
+  await p.getByText(title, { exact: true }).waitFor();
+  assert.equal(await p.locator("img").count(), 0);
+  for (const width of [320, 1280]) {
+    await p.setViewportSize({ width, height: 568 });
+    for (const colorScheme of ["light", "dark"]) {
+      await p.emulateMedia({ colorScheme });
+      assert.equal(await p.locator("section").evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    }
+  }
+});
+
+test("other window events update the page and tools read before event delivery", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(async () => {
+    await add();
+    window.replaceTitle = title => {
+      const data = store();
+      data.items[0].title = title;
+      localStorage.setItem(localStorage.key(0), JSON.stringify(data));
+    };
+    replaceTitle("Other window");
+    dispatchEvent(new StorageEvent("storage", { key: localStorage.key(0) }));
+  });
+  await p.getByText("Other window").waitFor();
+  await p.evaluate(() => { replaceTitle("Latest"); return add("Notes", second); });
+  assert.deepEqual(await p.evaluate(() => store().items.map(i => i.title)), ["Notes", "Latest"]);
+});
+
+test("abort releases the exact view immediately and prevents writes", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => {
+    window.refreshGate = Promise.withResolvers();
+    window.controller = new AbortController();
+    client.signal = controller.signal;
+    window.pending = add();
+  });
+  assert.equal(await p.evaluate(() => views), 1);
+  assert.equal(await p.evaluate(() => { controller.abort(); return views; }), 0);
+  await assert.rejects(p.evaluate(() => {
+    refreshGate.resolve();
+    return pending;
+  }), /abort/i);
+  assert.deepEqual(await p.evaluate(() => [views, localStorage.length]), [0, 0]);
+});
+
+test("stale owner actions cannot modify the previous account before relay notification", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => add());
+  await p.getByRole("checkbox").waitFor();
+  assert.equal(await p.evaluate(() => {
+    const raw = localStorage.getItem(localStorage.key(0));
+    relay.viewer = "other";
+    document.querySelector("input").click();
+    document.querySelector("button").click();
+    return localStorage.getItem(localStorage.key(0)) === raw;
+  }), true);
+});
+
+test("invalid stored records block reads and writes without changing raw data", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => add());
+  const item = await p.evaluate(() => store().items[0]);
+  const cases = [
+    { version: 2, items: [item] },
+    { items: [{ ...item, extra: true }] },
+    { items: [{ ...item, title: " untrimmed" }] },
+    { items: [{ ...item, messageId: "bad" }] },
+    { items: [item, { ...item, messageId: "c".repeat(64) }] },
+    { items: Array.from({ length: 501 }, () => ({ ...item, completed: true, id: crypto.randomUUID() })) },
+  ];
+  for (const data of cases) {
+    const raw = JSON.stringify({ version: 1, ...data });
+    await p.evaluate(value => {
+      localStorage.setItem(localStorage.key(0), value);
+      notifyRelay();
+    }, raw);
+    await p.getByRole("alert").waitFor();
+    await assert.rejects(p.evaluate(() => add("Notes", second)), /Can't read the to-do list/);
+    assert.equal(await p.evaluate(() => localStorage.getItem(localStorage.key(0))), raw);
+    await p.evaluate(record => {
+      localStorage.setItem(localStorage.key(0), JSON.stringify({ version: 1, items: [record] }));
+    }, item);
+    await p.getByText("Retry").click();
+    await p.getByRole("checkbox").waitFor();
+  }
+});
+
+test("fallback styles leave host button styling intact", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => add());
+  assert.equal(await p.getByRole("button").getAttribute("class"), "btl-button");
+  await p.addStyleTag({ content: ".host { padding: 12px; font-size: 18px }" });
+  await p.evaluate(() => {
+    unload();
+    ctx.reflect.get = () => ({
+      Button: props => ctx.react.createElement("button", { className: "host", onClick: props.onClick,
+        "aria-label": props["aria-label"] }, props.children),
+    });
+    load();
+  });
+  const remove = p.getByRole("button", { name: "Remove: Review proof" });
+  assert.deepEqual(await remove.evaluate(el => [getComputedStyle(el).padding, getComputedStyle(el).fontSize]),
+    ["12px", "18px"]);
+  await remove.click();
+  await p.getByText("No to-dos yet").waitFor();
+});
+
+test("badge tracks open items through add, check, uncheck and remove", async t => {
+  const p = await pageFor(t);
+  const nav = p.locator("nav");
+  async function expectCount(count) {
+    if (!count) return assert.equal(await nav.innerHTML(), "");
+    const label = count === 1 ? "1 undone to-do" : "2 undone to-dos";
+    const badge = nav.getByRole("img", { name: label, exact: true });
+    assert.equal(await badge.textContent(), String(count));
+    assert.equal(await badge.getAttribute("class"), "btl-badge");
+    assert.equal(await nav.locator("[data-navigation-unread]").count(), 0);
+  }
+  await p.evaluate(() => add());
+  await expectCount(1);
+  await p.evaluate(() => add("Notes", second));
+  await expectCount(2);
+  const proof = p.getByRole("checkbox", { name: "Done: Review proof" });
+  await proof.check();
+  await expectCount(1);
+  await p.getByRole("checkbox", { name: "Done: Notes" }).check();
+  await expectCount(0);
+  await proof.uncheck();
+  await expectCount(1);
+  await p.getByRole("button", { name: "Remove: Review proof" }).click();
+  await expectCount(0);
+});
+
+test("badge clears during loading and on storage errors", async t => {
+  const p = await pageFor(t);
+  const nav = p.locator("nav");
+  await p.evaluate(() => add());
+  assert.equal(await nav.textContent(), "1");
+  await p.evaluate(() => { relay.status = "loading"; notifyRelay(); });
+  assert.equal(await nav.innerHTML(), "");
+  await p.evaluate(() => { relay.status = "ready"; notifyRelay(); });
+  assert.equal(await nav.textContent(), "1");
+  await p.evaluate(() => {
+    const key = localStorage.key(0);
+    localStorage.setItem(key, "{");
+    dispatchEvent(new StorageEvent("storage", { key }));
+  });
+  await p.getByRole("alert").waitFor();
+  assert.equal(await nav.innerHTML(), "");
+});
+
+test("storage events update badge and only fallback display caps at 99", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(async () => {
+    await add();
+    window.resizeList = n => {
+      const key = localStorage.key(0), data = store();
+      data.items = Array.from({ length: n }, (_, i) => ({
+        ...data.items[0], id: crypto.randomUUID(), messageId: i.toString(16).padStart(64, "0"),
+      }));
+      localStorage.setItem(key, JSON.stringify(data));
+      dispatchEvent(new StorageEvent("storage", { key }));
+    };
+    resizeList(99);
+  });
+  assert.equal(await p.getByRole("img", { name: "99 undone to-dos" }).textContent(), "99");
+  await p.evaluate(() => resizeList(101));
+  assert.equal(await p.getByRole("img", { name: "101 undone to-dos" }).textContent(), "99+");
+  await p.evaluate(() => {
+    unload();
+    ctx.reflect.get = () => ({
+      CountBadge: props => ctx.react.createElement("output", null, JSON.stringify(props)),
+    });
+    load();
+  });
+  const output = p.locator("nav output");
+  assert.deepEqual(JSON.parse(await output.textContent()), { count: 101, label: "101 undone to-dos" });
+  await p.evaluate(() => resizeList(1));
+  assert.deepEqual(JSON.parse(await output.textContent()), { count: 1, label: "1 undone to-do" });
+  await p.evaluate(() => resizeList(0));
+  assert.equal(await p.locator("nav").innerHTML(), "");
+});
+
+async function timedPage(t) {
+  const p = await pageFor(t);
+  await p.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await p.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+  await p.evaluate(() => add());
+  return p;
+}
+
+test("Done waits 800ms while completion persists and the badge updates immediately", async t => {
+  const p = await timedPage(t);
+  // A second subscriber can flush the page before save returns.
+  await p.evaluate(() => { actions[0].subscribe(() => flushSync(() => {})); });
+  const open = p.getByRole("list", { name: "To-do" });
+  const done = p.getByRole("list", { name: "Done" });
+  await p.getByRole("checkbox").check();
+  assert.equal(await p.evaluate(() => store().items[0].completed), true);
+  assert.equal(await p.evaluate(async () => (await list())[0].completed), true);
+  assert.equal(await p.locator("nav").innerHTML(), "");
+  await p.clock.runFor(799);
+  assert.equal(await open.locator("input:checked").count(), 1);
+  assert.equal(await done.count(), 0);
+  await p.clock.runFor(1);
+  await p.getByRole("heading", { name: "Done" }).waitFor();
+  assert.equal(await open.count(), 0);
+  assert.equal(await done.locator("input:checked:focus").count(), 1);
+  await done.getByRole("checkbox").click();
+  assert.equal(await done.count(), 0);
+  assert.equal(await open.locator("input:focus").count(), 1);
+  assert.equal(await open.getByRole("checkbox").isChecked(), false);
+  assert.equal(await p.locator("nav").textContent(), "1");
+});
+
+test("Done delay cancels on uncheck and starts fresh per item", async t => {
+  const p = await timedPage(t);
+  const proof = p.getByRole("checkbox", { name: "Done: Review proof" });
+  await proof.check();
+  await p.clock.runFor(400);
+  await proof.uncheck();
+  await p.clock.runFor(500);
+  assert.equal(await p.getByRole("list", { name: "To-do" }).locator("input:not(:checked)").count(), 1);
+  await p.evaluate(() => add("Notes", second));
+  await proof.check();
+  await p.clock.runFor(400);
+  await p.getByRole("checkbox", { name: "Done: Notes" }).check();
+  await p.clock.runFor(400);
+  await p.getByRole("list", { name: "Done" }).getByText("Review proof").waitFor();
+  assert.equal(await p.getByRole("list", { name: "To-do" }).locator("input:focus").count(), 1);
+  await p.clock.runFor(400);
+  await p.locator(".btl-done li").nth(1).waitFor();
+  assert.deepEqual(await p.locator(".btl-done a").allTextContents(), ["Notes", "Review proof"]);
+});
+
+test("Done renders immediately on reload and storage events, with navigation and removal focus", async t => {
+  const p = await timedPage(t);
+  await p.getByRole("checkbox").check();
+  await p.evaluate(() => { unload(); load(); });
+  const done = p.getByRole("list", { name: "Done" });
+  await done.getByRole("link").click();
+  assert.equal(await p.evaluate(() => opened[0].messageId), "a".repeat(64));
+  await p.evaluate(async () => {
+    await add("Notes", second);
+    const data = store(), key = localStorage.key(0);
+    data.items[0].completed = true;
+    localStorage.setItem(key, JSON.stringify(data));
+    dispatchEvent(new StorageEvent("storage", { key }));
+  });
+  assert.equal(await done.getByRole("checkbox").count(), 2);
+  await done.getByRole("button").first().click();
+  assert.equal(await done.locator("input:focus").count(), 1);
+  await done.getByRole("button").click();
+  assert.equal(await p.locator("h1:focus").count(), 1);
+  await p.getByText("No to-dos yet").waitFor();
+});
+
+test("Done timers clear on cancellation, removal, account changes and unload", async t => {
+  const p = await timedPage(t);
+  await p.evaluate(() => {
+    const schedule = window.setTimeout, cancel = window.clearTimeout;
+    window.pendingMoves = new Set();
+    window.setTimeout = (fn, ms, ...args) => {
+      const timer = schedule(fn, ms, ...args);
+      if (ms === 800) pendingMoves.add(timer);
+      return timer;
+    };
+    window.clearTimeout = timer => { pendingMoves.delete(timer); cancel(timer); };
+  });
+  await p.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => {
+      Storage.prototype.setItem = write;
+      throw new DOMException("full", "QuotaExceededError");
+    };
+    const stop = actions[0].subscribe(() => { window.pendingAtError = pendingMoves.size; stop(); });
+  });
+  await p.getByRole("checkbox").click();
+  assert.match(await p.getByRole("alert").innerText(), /Couldn’t save/);
+  assert.deepEqual(await p.evaluate(() => [pendingAtError, store().items[0].completed]), [0, false]);
+  await p.getByText("Retry").click();
+  for (const action of ["uncheck", "remove", "viewer", "origin", "unload"]) {
+    await p.getByRole("checkbox").check();
+    assert.equal(await p.evaluate(() => pendingMoves.size), 1);
+    if (action === "uncheck") await p.getByRole("checkbox").uncheck();
+    else if (action === "remove") {
+      await p.getByRole("button").click();
+      await p.evaluate(() => add());
+    } else if (action === "unload") await p.evaluate(() => unload());
+    else {
+      await p.evaluate(field => { relay[field] = "other"; notifyRelay(); }, action);
+      await p.getByText("No to-dos yet").waitFor();
+      assert.equal(await p.evaluate(() => pendingMoves.size), 0);
+      await p.evaluate(() => { Object.assign(relay, { viewer: "owner", origin: location.origin }); notifyRelay(); });
+      await p.getByRole("list", { name: "Done" }).getByRole("checkbox").click();
+    }
+    assert.equal(await p.evaluate(() => pendingMoves.size), 0, action);
+  }
+  await p.clock.runFor(1000);
+  assert.equal(await p.locator("main").innerHTML(), "");
+});
+
+test("message action checks session, delivery and open duplicates", async t => {
+  const p = await pageFor(t);
+  assert.deepEqual(await p.evaluate(() => actions.map(a =>
+    [a.id, a.title, a.group, a.placement, typeof a.icon, typeof a.subscribe])),
+    [["add-to-do", "Add to To-Do List", "primary", undefined, "function", "function"]]);
+  assert.deepEqual(await p.evaluate(() => {
+    window.message = { ...messages.get(first).target, content: "Proof" };
+    const matches = actions[0].matches;
+    return [matches(message, relay.session), matches(message, {}),
+      ...[{ delivery: undefined }, { delivery: "seen" }, { deleted: true }, { delivery: "sending" },
+        { delivery: "failed" }, { delivery: "unknown" }, { id: "bad" }, { channelId: " " }, { channelId: 1 }]
+        .map(patch => matches({ ...message, ...patch }, relay.session))];
+  }), [true, false, true, true, false, false, false, false, false, false, false]);
+  await p.evaluate(() => {
+    window.availability = [];
+    window.stop = actions[0].subscribe(() => availability.push(actions[0].matches(message, relay.session)));
+    return add();
+  });
+  await p.getByRole("checkbox").check();
+  await p.getByRole("checkbox").uncheck();
+  await p.getByRole("button").click();
+  assert.deepEqual(await p.evaluate(() => { stop(); return availability; }), [false, true, false, true]);
+});
+
+async function dialogPage(t, host = false) {
+  const p = await pageFor(t);
+  await p.evaluate(useHost => {
+    if (useHost) {
+      unload();
+      ctx.reflect.get = name => name === "ui" ? hostUI : undefined;
+      load();
+    }
+    window.show = patch => showAction({ ...messages.get(first).target, content: "Review proof", ...patch });
+  }, host);
+  return p;
+}
+
+for (const host of [true, false]) {
+  test("owner add via " + (host ? "host controls" : "HTML fallbacks"), async t => {
+    const p = await dialogPage(t, host);
+    await p.evaluate(() => show({ content: "  \r\n  R\u200beview\t proof  \nPrivate details", threadRootId: second }));
+    const dialog = p.getByRole("dialog", { name: "Add to To-Do List" });
+    const input = dialog.getByRole("textbox", { name: "Title" });
+    const submit = dialog.getByRole("button", { name: "Add", exact: true });
+    assert.equal(await input.inputValue(), "Review proof");
+    assert.equal(await input.getAttribute("maxlength"), "60");
+    assert.equal(await input.getAttribute("placeholder"), "Short title");
+    if (host) {
+      assert.equal(await dialog.getAttribute("data-size"), "compact");
+      assert.equal(await submit.getAttribute("data-variant"), "prominent");
+      assert.equal(await dialog.locator(".host-field").count(), 1);
+    } else assert.equal(await dialog.getAttribute("aria-modal"), "true");
+    await input.fill("  ");
+    await submit.click();
+    assert.match(await dialog.getByRole("alert").innerText(), /Title must be one line/);
+    assert.equal(await p.evaluate(() => localStorage.length), 0);
+    await input.fill("  Check proof  ");
+    await input.press("Enter");
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await p.getByRole("link").innerText(), "Check proof");
+    assert.equal(await p.locator("nav").textContent(), "1");
+    assert.deepEqual(await p.evaluate(() => {
+      const { title, messageId, threadRootId, channelId, completed } = store().items[0];
+      return [title, messageId, threadRootId, channelId, completed];
+    }), ["Check proof", "a".repeat(64), "b".repeat(64), "studio", false]);
+    await p.getByRole("link").click();
+    assert.equal(await p.evaluate(() => opened[0].threadRootId), "b".repeat(64));
+    await p.evaluate(() => show({ id: second, content: "Approve notes" }));
+    await submit.click();
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await p.evaluate(() => Object.hasOwn(store().items[0], "threadRootId")), false);
+    assert.equal(await p.locator("nav").textContent(), "2");
+  });
+}
+
+test("owner title suggestions use code points and dismiss without writes", async t => {
+  const p = await dialogPage(t);
+  const dialog = p.getByRole("dialog");
+  for (const [content, expected, dismiss] of [
+    ["📝".repeat(61), "📝".repeat(60), "Escape"], [" \n\t\u0001\u202e", "", "Cancel"], ["   ", "", "outside"],
+  ]) {
+    await p.evaluate(content => show({ content }), content);
+    assert.equal(await dialog.getByRole("textbox").inputValue(), expected);
+    if (dismiss === "Escape") await p.keyboard.press("Escape");
+    if (dismiss === "Cancel") await dialog.getByRole("button", { name: "Cancel" }).click();
+    if (dismiss === "outside") await p.mouse.click(5, 5);
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await p.evaluate(() => localStorage.length), 0);
+  }
+});
+
+test("owner submit rejects stale accounts and reads fresh duplicates", async t => {
+  const p = await dialogPage(t);
+  const submit = p.getByRole("button", { name: "Add", exact: true });
+  await p.evaluate(() => { show(); relay.viewer = "other"; notifyRelay(); });
+  await submit.click();
+  assert.equal(await p.evaluate(() => localStorage.length), 0);
+  await p.evaluate(() => {
+    relay.viewer = "owner"; notifyRelay(); show();
+    relay.session = { ...relay.session };
+  });
+  await submit.click();
+  assert.equal(await p.evaluate(() => localStorage.length), 0);
+  await p.evaluate(async () => {
+    notifyRelay();
+    show();
+    await add("Earlier request");
+  });
+  await submit.click();
+  await p.getByRole("dialog").waitFor({ state: "detached" });
+  assert.deepEqual(await p.evaluate(() => store().items.map(item => item.title)), ["Earlier request"]);
+});
+
+test("owner submit preserves corrupt, full and quota-blocked stores", async t => {
+  const p = await dialogPage(t, true);
+  await p.evaluate(async () => { await add("Notes", second); show(); });
+  const submit = p.getByRole("button", { name: "Add", exact: true });
+  const original = await p.evaluate(() => localStorage.getItem(localStorage.key(0)));
+  const full = await p.evaluate(() => {
+    const data = store();
+    data.items = Array.from({ length: 500 }, () => ({ ...data.items[0], id: crypto.randomUUID(), completed: true }));
+    return JSON.stringify(data);
+  });
+  for (const [raw, expected] of [["{", /Can't read/], [full, /To-do list is full. Remove items first/], [original, /Couldn’t save/]]) {
+    await p.evaluate(({ raw, quota }) => {
+      localStorage.setItem(localStorage.key(0), raw);
+      if (quota) Storage.prototype.setItem = () => { throw new DOMException("full", "QuotaExceededError"); };
+    }, { raw, quota: raw === original });
+    await submit.click();
+    assert.match(await p.getByRole("dialog").getByRole("alert").innerText(), expected);
+    assert.equal(await p.evaluate(() => localStorage.getItem(localStorage.key(0))), raw);
+  }
+});
+
+test("forced colors use the same system colors on Add and Cancel", async t => {
+  const p = await dialogPage(t);
+  await p.setViewportSize({ width: 320, height: 568 });
+  await p.evaluate(() => show());
+  for (const colorScheme of ["dark", "light"]) {
+    await p.emulateMedia({ forcedColors: "active", colorScheme });
+    const [cancel, add] = await p.getByRole("dialog").getByRole("button").evaluateAll(buttons =>
+      buttons.map(button => {
+        const style = getComputedStyle(button);
+        return [style.color, style.backgroundColor];
+      }));
+    assert.deepEqual(add, cancel);
+    assert.notEqual(add[0], add[1]);
+  }
+});
