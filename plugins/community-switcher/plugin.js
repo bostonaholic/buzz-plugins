@@ -190,12 +190,10 @@ const styles = `
 .csw-art { display:grid; place-items:center; width:36px; height:36px; position:relative; font:600 14px system-ui }
 .csw-dot { display:inline-block; vertical-align:middle; width:var(--space-2,8px); height:var(--space-2,8px);
   border-radius:var(--radius-pill,999px); background:var(--text-navigation-unread,currentColor) }
-.csw-art .csw-dot,.csw-trigger .csw-dot { position:absolute; pointer-events:none;
+.csw-art .csw-dot { position:absolute; pointer-events:none;
   inset-block-start:calc(var(--space-1,4px) * -1); inset-inline-end:calc(var(--space-1,4px) * -1);
   box-shadow:0 0 0 2px var(--surface-inset) }
 .csw-tiles button:hover .csw-dot { box-shadow:0 0 0 2px var(--affordance-sidebar-hover) }
-.csw-trigger { position:relative; display:inline-flex }
-.csw-trigger .csw-dot { inset-block-start:0; inset-inline-end:0; box-shadow:0 0 0 2px var(--bg-app) }
 .csw-count { display:grid; place-items:center; min-width:1lh; height:1lh; padding-inline:var(--space-1,4px);
   box-sizing:border-box; font:12px/16px system-ui; font-variant-numeric:tabular-nums; border-radius:var(--radius-pill,999px);
   background:var(--affordance-subtle,#8883); color:var(--text-subtle) }
@@ -226,14 +224,13 @@ export function apply(ctx) {
   const reader = ctx.communityReader;
   const ui = ctx.reflect.get("ui") ?? {};
   const sidebar = ctx.reflect.get("sidebarSections");
-  const toolbar = ctx.reflect.get("navigationToolbar");
   const scope = ctx.reflect.get("sidebarScope");
   const watches = new Map();
   const badge = row => watches.get(row.id)?.badge;
-  let discovery, popupOpen = false;
+  let discovery;
   const apple = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
   const history = new Map(), listeners = new Set(), overlays = new Set();
-  let state, pending, dismiss, unregister, toolbarTitle, disposed = false;
+  let state, pending, dismiss, disposed = false;
   const subscribe = fn => { listeners.add(fn); return () => listeners.delete(fn); };
   let header = {};
   const cardState = {
@@ -391,31 +388,9 @@ export function apply(ctx) {
     if (header !== before) emit();
   }
 
-  function ToolbarIcon() {
-    const { rows } = useModel();
-    return h("span", { className:"csw-trigger" }, svg("M2 4h2m3 0h7M2 8h2m3 0h7M2 12h2m3 0h7"),
-      rows.some(badge) && dot());
-  }
-  function syncToolbar() {
-    // Replacing the registration closes Buzz's overflow popover.
-    if (disposed || popupOpen) return;
-    const title = "Switch community" + (state.active ? ", current " + state.active.label : "") +
-      (state.rows.some(badge) ? ", unread in other communities" : "");
-    if (toolbar?.register && title !== toolbarTitle) {
-      const focused = document.activeElement?.matches("button:has(.csw-trigger)");
-      unregister?.();
-      toolbarTitle = title;
-      unregister = toolbar.register({ id: "communities", title, content: Popup,
-        icon: h(ToolbarIcon) });
-      if (focused && document.activeElement === document.body) {
-        document.querySelector(".csw-trigger")?.closest("button")?.focus({ preventScroll:true });
-      }
-    }
-  }
   function badgesChanged() {
     state = { ...state };
     if (rail.isConnected) paint();
-    syncToolbar();
     emit();
   }
   function syncSessions() {
@@ -490,7 +465,6 @@ export function apply(ctx) {
     if (next.changed && next.pref.checked) {
       notify("Switched to " + metadata, "success");
     }
-    syncToolbar();
     emit();
   }
 
@@ -557,24 +531,6 @@ export function apply(ctx) {
     event.preventDefault();
     select(positions[event.key]);
     return true;
-  }
-  function Popup({ close }) {
-    useLayoutEffect(() => {
-      popupOpen = true;
-      return () => { popupOpen = false; queueMicrotask(syncToolbar); };
-    }, []);
-    useOverlay(close);
-    const { rows, message } = useModel();
-    const list = useRef(null);
-    useLayoutEffect(() => {
-      const node = list.current;
-      (node.querySelector("[aria-current]") || node.querySelector("button"))?.focus();
-    }, [!!rows.length]);
-    return h("div", { ref: list, className: "csw-list", style: { width: "min(288px, 80vw)", maxHeight: "60vh" },
-      onKeyDown(event) {
-        const buttons = [...list.current.children];
-        move(event, buttons.indexOf(event.target), rows.length, index => buttons[index].focus());
-      } }, message || rows.map(row => button(row)));
   }
   function Palette({ close }) {
     useOverlay(close);
@@ -660,7 +616,6 @@ export function apply(ctx) {
       syncRail();
       listeners.clear();
       closeAll();
-      unregister?.();
       dismiss?.();
       style.remove();
     };

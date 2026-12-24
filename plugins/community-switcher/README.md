@@ -8,9 +8,9 @@ Click an icon in the far-left rail to switch communities. The vertical mark
 shows the active community. Numbers 1–9 follow Buzz’s default shortcut order.
 Personal space is the globe marked ⇧0. Hover for the full name, address and shortcut.
 
-A dot on an icon means that community has unread activity. The toolbar
-dot means another community has unread activity. Open the list or search
-to see a count for items that need you, such as mentions and direct messages.
+A dot on a rail icon means that community has unread activity. The sidebar
+card and search results show a count for items that need you, such as
+mentions and direct messages, or a dot for other unread activity.
 Personal space and the current community never show indicators.
 
 The plugin reads unread totals or channel counts from sessions Buzz already
@@ -24,7 +24,7 @@ The rail uses Buzz Desktop’s workspace layout on 1.0.21. The collapsible
 Communities card in Channels takes its place on older versions, below 640px,
 or if the layout is unavailable. Select **Use sidebar card** at the bottom
 of the rail to keep the card. Restore the rail in Settings → Community Switcher.
-On 1.0.21 the card header shows the active name and the toolbar has a list.
+On 1.0.21 the card header shows the active name.
 
 - Press ⌘⇧D to search by name or address. Move with ↑ and ↓, press Enter to
   switch or Escape to cancel. With an empty search, press 0–9 to jump.

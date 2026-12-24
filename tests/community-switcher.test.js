@@ -49,11 +49,11 @@ async function open(t, legacy = false, rail = false) {
   if (!legacy && !rail) await page.getByRole("button", {name:"Use sidebar card"}).click();
   return page;
 }
-test("all surfaces share slots, current no-op, keyboard focus, wrap and outside dismissal", async t => {
+test("sidebar and palette share slots, current no-op, keyboard focus, wrap and outside dismissal", async t => {
   const p = await open(t);
   assert.deepEqual(inject,["react","communityReader","navigation","pages","shortcuts","settingsCards"]);
   assert.deepEqual(await p.evaluate(() => [Object.keys(registry).sort(),"collapsible" in registry.side,
-    registry.switch.binding,registry.previous.allowInEditable]),[["palette","personal","previous","settings","side","switch","toolbar"],false,
+    registry.switch.binding,registry.previous.allowInEditable]),[["palette","personal","previous","settings","side","switch"],false,
     {mod:true,shift:true,key:"d"},false]);
   const rows = p.locator("aside button");
   const shape = loc => loc.evaluateAll(nodes => nodes.map(n => [n.title,n.getAttribute("aria-current"),n.querySelector("kbd")?.textContent]));
@@ -64,15 +64,13 @@ test("all surfaces share slots, current no-op, keyboard focus, wrap and outside 
   await p.keyboard.press("Control+Shift+d");
   assert.deepEqual(await shape(p.getByRole("option")),expected);
   await p.locator('[role=option][aria-current]').click();
-  await p.locator("#trigger").click();
-  assert.deepEqual(await shape(p.locator(".popup button")),expected);
-  assert.equal(await p.locator(".popup :focus").getAttribute("aria-current"),"true");
-  for (const key of ["Home","ArrowUp","End","ArrowDown","ArrowDown","Space"]) await p.keyboard.press(key);
-  assert.equal(await p.locator("#trigger:focus").count(),1);
+  await p.keyboard.press("Control+Shift+d");
+  for (const key of ["Home","ArrowUp","End","ArrowDown","ArrowDown","Enter"]) await p.keyboard.press(key);
+  assert.equal(await p.locator("aside [aria-current]:focus").count(),1);
   assert.deepEqual(await p.evaluate(() => [calls,notices,registry.previous.when()]),[[],[],false]);
-  await p.locator("#trigger").click();
+  await p.keyboard.press("Control+Shift+d");
   await p.mouse.click(5,5);
-  assert.equal(await p.locator(".popup").count(),0);
+  assert.equal(await p.getByRole("dialog").count(),0);
 });
 test("palette focus, filter, stable height, digit and IME handling, wrap, Enter and Escape", async t => {
   const p = await open(t);
@@ -105,15 +103,15 @@ test("palette focus, filter, stable height, digit and IME handling, wrap, Enter 
   await key("Escape");
   assert.deepEqual(await p.evaluate(() => [calls.length,notices.length,data.selected]),[2,2,"https://loomhouse.example.org"]);
 });
-test("native switches close overlays, update numbering and history, dismiss prior toast", async t => {
+test("native switches close the palette, update numbering and history, dismiss prior toast", async t => {
   const p = await open(t);
   await p.evaluate(() => { data.memberships[1].publishedName="Hydrated"; update({memberships:data.memberships.reverse()}); });
   await p.keyboard.press("Control+Shift+d");
   await p.keyboard.press("Control+2");
   assert.equal(await p.getByRole("dialog").count(),0);
-  await p.locator("#trigger").click();
+  await p.keyboard.press("Control+Shift+d");
   await p.keyboard.press("Control+3");
-  assert.equal(await p.locator(".popup").count(),0);
+  assert.equal(await p.getByRole("dialog").count(),0);
   assert.deepEqual(await p.evaluate(() => [calls.length,notices.length]),[0,2]);
   assert.match(await p.locator("output").innerText(),/Team 9 · .*3$/);
   await p.evaluate(() => { run("previous"); run("previous"); });
@@ -441,9 +439,6 @@ for (const [platform, chord, spoken] of [["MacIntel","⌘⇧0","Command"],["Linu
     }),[48,58,"⇧0",14,true]);
     await p.getByRole("button",{name:"Use sidebar card"}).click();
     assert.equal(await p.locator("aside kbd").first().innerText(),chord);
-    await p.locator("#trigger").click();
-    assert.equal(await p.locator(".popup kbd").first().innerText(),chord);
-    await p.keyboard.press("Escape");
     await p.evaluate(() => run("switch"));
     const input = p.getByRole("combobox");
     assert.equal(await p.getByRole("option",{name}).locator("kbd").innerText(),chord);
@@ -465,7 +460,20 @@ for (const [platform, chord, spoken] of [["MacIntel","⌘⇧0","Command"],["Linu
 }
 
 const read = { dm:0, solo:0, thread:0, mention:0, channel:0 };
-test("retained totals drive rail, toolbar and all lists without replacing tiles", async t => {
+test("never registers a navigation toolbar control on load, unread updates, switches or reload", async t => {
+  const p = await open(t,false,true);
+  await p.evaluate(read => {
+    retain(1,{ ...read, dm:1 });
+    update({});
+  },read);
+  assert.equal(await p.locator(".csw-tiles .csw-dot").count(),1);
+  await p.locator(".csw-tiles button").nth(2).click();
+  assert.equal(await p.locator(".csw-tiles .csw-dot").count(),0);
+  await p.evaluate(async () => { unload(); await load(); });
+  assert.equal(await p.evaluate(() => toolbarRegistrations),0);
+});
+
+test("retained totals drive rail and both lists without replacing tiles", async t => {
   const p = await open(t,false,true);
   await p.evaluate(read => {
     window.tile = document.querySelectorAll(".csw-tiles button")[2];
@@ -477,19 +485,16 @@ test("retained totals drive rail, toolbar and all lists without replacing tiles"
   },read);
   assert.equal(await p.locator(".csw-tiles .csw-dot").count(),2);
   assert.equal(await p.evaluate(() => tile === document.activeElement),true);
-  assert.match(await p.locator("#trigger").getAttribute("aria-label"),/, unread in other communities$/);
-  assert.equal(await p.locator("#trigger .csw-dot").count(),1);
   assert.match(await p.locator(".csw-tiles button").nth(2).getAttribute("aria-label"),/, unread$/);
   assert.match(await p.locator(".csw-tiles button").nth(3).getAttribute("aria-label"),/, 1 item needs you$/);
   assert.equal(await p.locator(".csw-tiles [aria-current] .csw-dot").count(),0);
-  await p.locator("#trigger").click();
-  for (const selector of [".popup","[role=listbox]",".csw-side"]) {
+  await p.keyboard.press("Control+Shift+d");
+  for (const selector of ["[role=listbox]",".csw-side"]) {
     const list = p.locator(selector);
     assert.equal(await list.locator(".csw-dot").count(),1);
     assert.equal(await list.getByRole("img",{name:"1 item needs you"}).textContent(),"1");
     assert.match(await list.locator("button").nth(2).getAttribute("aria-label"),/, unread$/);
     await p.keyboard.press("Escape");
-    if (selector === ".popup") await p.keyboard.press("Control+Shift+d");
     if (selector === "[role=listbox]") await p.getByRole("button",{name:"Use sidebar card"}).click();
   }
   await p.evaluate(read => retained.get(data.memberships[2].id).session.relayActivity.set({
@@ -575,7 +580,7 @@ test("late retained sessions, stale totals, replacement, eviction and disposal",
   assert.equal(await p.evaluate(() => last.subscribers.size),0);
 });
 
-test("Focus filters channels, fallback count caps and a live clear preserves the open popup", async t => {
+test("Focus filters channels, fallback count caps and a live clear preserves palette focus", async t => {
   const p = await open(t);
   await p.evaluate(read => {
     delete ui.CountBadge;
@@ -591,15 +596,18 @@ test("Focus filters channels, fallback count caps and a live clear preserves the
   assert.equal(await p.getByRole("img",{name:"120 items need you"}).textContent(),"99+");
   await p.evaluate(() => focusMode(true));
   assert.equal(await p.locator("aside .csw-dot").count(),1);
-  await p.locator("#trigger").focus();
-  await p.keyboard.press("Enter");
+  await p.locator("aside button").nth(2).focus();
+  await p.keyboard.press("Control+Shift+d");
+  await p.keyboard.press("ArrowDown");
   await p.keyboard.press("ArrowDown");
   await p.evaluate(() => relay.row("solo").set({manual:"none",coverage:"observed",observedCount:0}));
   assert.equal(await p.locator(".csw-dot,.csw-count").count(),0);
-  assert.match(await p.locator(".popup :focus").getAttribute("aria-label"),/Fieldwork/);
+  assert.equal(await p.locator(".csw-search:focus").count(),1);
+  const selected = p.locator('[role=option][aria-selected=true]');
+  assert.match(await selected.getAttribute("aria-label"),/Fieldwork/);
+  assert.doesNotMatch(await selected.getAttribute("aria-label"),/unread/);
   await p.keyboard.press("Escape");
-  assert.doesNotMatch(await p.locator("#trigger").getAttribute("aria-label"),/unread/);
-  assert.equal(await p.locator("#trigger:focus").count(),1);
+  assert.equal(await p.locator("aside button").nth(2).evaluate(n => n === document.activeElement),true);
   await p.evaluate(() => focusMode(false));
   assert.equal(await p.locator("aside .csw-count").textContent(),"99+");
 });

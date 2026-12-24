@@ -40,9 +40,8 @@ try {
   await page.evaluate(() => { document.querySelector("output")?.remove(); document.querySelector("#hint").remove(); });
   for (const theme of ["light","dark"]) {
     await page.evaluate(t => document.documentElement.className = t, theme);
-    for (const view of ["rail","palette","popup"]) {
+    for (const view of ["rail","palette"]) {
       if (view === "palette") await page.keyboard.press("Meta+Shift+d");
-      if (view === "popup") { await page.locator("#trigger").focus(); await page.keyboard.press("Enter"); }
       await page.screenshot({ path:join(directory, theme + "-" + view + ".png") });
       await page.keyboard.press("Escape");
     }
@@ -52,6 +51,7 @@ try {
     await page.evaluate(t => document.documentElement.className = t, theme);
     await page.screenshot({ path:join(directory, theme + "-sidebar.png") });
   }
+  assert.equal(await page.evaluate(() => toolbarRegistrations), 0);
   assert.deepEqual(errors, []);
 } finally { await browser.close(); }
 copyFileSync(join(directory, "0075.png"), join(directory, "demo-poster.png"));

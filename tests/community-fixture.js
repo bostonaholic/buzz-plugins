@@ -13,17 +13,15 @@ style.textContent = `
 --affordance-sidebar-hover:#333742;--surface-sidebar-selected:#404653;--border-focus:#91bcff}
 .buzz-count-badge{display:grid;place-items:center;min-width:16px;height:16px;box-sizing:border-box;
 padding:0 4px;font:12px system-ui;border-radius:999px;background:#8883;color:var(--text-subtle)}
-:root{--text-navigation-unread:#262626;--bg-app:#f5f5f6}
-:root.dark{--text-navigation-unread:#fff;--bg-app:#101010}
-#trigger>span{display:grid;width:16px;height:16px;overflow:hidden}
+:root{--text-navigation-unread:#262626}
+:root.dark{--text-navigation-unread:#fff}
 body{margin:0;font:14px system-ui;color:var(--text-standard);background:var(--surface-popover)}
 button{color:inherit;background:none;border:none;cursor:pointer}
 header{height:48px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;background:var(--side)}
 header strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 aside{width:220px;background:var(--side);padding:12px;box-sizing:border-box;min-height:calc(100vh - 48px);font-size:13px}
 h4{margin:12px 8px;color:var(--text-subtle)} kbd{font:12px system-ui;box-shadow:0 0 0 1px #8886;border-radius:4px;padding:1px 5px}
-.popup,[role=dialog],output{position:fixed;background:var(--surface-popover);box-shadow:0 8px 44px #0002,0 0 0 1px #8884;border-radius:12px}
-.popup{right:12px;top:46px;padding:6px}
+[role=dialog],output{position:fixed;background:var(--surface-popover);box-shadow:0 8px 44px #0002,0 0 0 1px #8884;border-radius:12px}
 [role=dialog]{top:16vh;left:50%;transform:translateX(-50%);width:min(510px,92vw);padding:8px;box-sizing:border-box}
 output{bottom:36px;left:50%;transform:translateX(-50%);padding:12px 18px;white-space:nowrap}
 .shell-body{padding:6px;background:var(--side)}
@@ -67,17 +65,15 @@ function Card({ side }) {
     h("div", { id:"community-body", hidden:window.collapsed, inert:window.collapsed }, h(side.component)));
 }
 function Host() {
-  const { toolbar, side, palette, settings } = registry;
+  const { side, palette, settings } = registry;
   const active = data.memberships.find(row => row.id === data.selected)?.name ?? "Personal space";
   return h(React.Fragment, null,
-    h("header", null, h("strong", null, "Buzz   /   " + active),
-      toolbar && h("button", { id:"trigger", "aria-label": toolbar.title, onClick: () => show("popup") }, h("span", null, toolbar.icon))),
+    h("header", null, h("strong", null, "Buzz   /   " + active)),
     h("div", { className:"shell-body" }, h("div", null,
       h("div", { className:"shell-content", key:window.shellKey },
         h("aside", { id:"shell-navigation" }, side && h(Card, { side }), h("h4", null, "Channels")),
         window.demo && h(window.demo, { active })))),
     surface === "settings" && h(settings.component),
-    surface === "popup" && toolbar && h("div", { className:"popup" }, h(toolbar.content, { close })),
     surface === "palette" && h("div", { role:"dialog" }, h(palette.component, { close })));
 }
 function register(key, value) {
@@ -107,11 +103,12 @@ window.focusMode = enabled => {
   window.soloOnly = enabled;
   for (const fn of restrictions) fn();
 };
+window.toolbarRegistrations = 0;
 const services = { ui, sidebarScope:{
   snapshot:() => window.soloOnly ? [{scope:"solo"}] : [],
   subscribe(fn) { restrictions.add(fn); return () => restrictions.delete(fn); },
 }, sidebarSections:{ cardLifecycle:true, registerCard:c => register("side",c) },
-  navigationToolbar:{ register:c => register("toolbar",c) } };
+  navigationToolbar:{ register(c) { window.toolbarRegistrations++; return register("toolbar",c); } } };
 window.update = patch => {
   Object.assign(data, patch);
   for (const listener of listeners) listener();
@@ -183,7 +180,7 @@ document.addEventListener("keydown", e => {
   e.preventDefault();
 });
 document.addEventListener("pointerdown", e => {
-  if (["popup","palette"].includes(surface) && !e.target.closest(".popup,[role=dialog],#trigger")) close();
+  if (surface === "palette" && !e.target.closest("[role=dialog]")) close();
 });
 Object.assign(window, { show, registry, listeners,
   unload() { loading = true; surface = undefined; while (effects.length) effects.pop()(); loading = false; render(); },
