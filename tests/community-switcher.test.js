@@ -463,3 +463,158 @@ for (const [platform, chord, spoken] of [["MacIntel","⌘⇧0","Command"],["Linu
     assert.deepEqual(await p.evaluate(() => calls.map(c => c.scope)),[null]);
   });
 }
+
+const read = { dm:0, solo:0, thread:0, mention:0, channel:0 };
+test("retained totals drive rail, toolbar and all lists without replacing tiles", async t => {
+  const p = await open(t,false,true);
+  await p.evaluate(read => {
+    window.tile = document.querySelectorAll(".csw-tiles button")[2];
+    tile.focus();
+    retain(0,{ ...read, dm:4 });
+    retain(1,{ ...read, channel:3 });
+    retain(2,{ ...read, dm:1 });
+    update({});
+  },read);
+  assert.equal(await p.locator(".csw-tiles .csw-dot").count(),2);
+  assert.equal(await p.evaluate(() => tile === document.activeElement),true);
+  assert.match(await p.locator("#trigger").getAttribute("aria-label"),/, unread in other communities$/);
+  assert.equal(await p.locator("#trigger .csw-dot").count(),1);
+  assert.match(await p.locator(".csw-tiles button").nth(2).getAttribute("aria-label"),/, unread$/);
+  assert.match(await p.locator(".csw-tiles button").nth(3).getAttribute("aria-label"),/, 1 item needs you$/);
+  assert.equal(await p.locator(".csw-tiles [aria-current] .csw-dot").count(),0);
+  await p.locator("#trigger").click();
+  for (const selector of [".popup","[role=listbox]",".csw-side"]) {
+    const list = p.locator(selector);
+    assert.equal(await list.locator(".csw-dot").count(),1);
+    assert.equal(await list.getByRole("img",{name:"1 item needs you"}).textContent(),"1");
+    assert.match(await list.locator("button").nth(2).getAttribute("aria-label"),/, unread$/);
+    await p.keyboard.press("Escape");
+    if (selector === ".popup") await p.keyboard.press("Control+Shift+d");
+    if (selector === "[role=listbox]") await p.getByRole("button",{name:"Use sidebar card"}).click();
+  }
+  await p.evaluate(read => retained.get(data.memberships[2].id).session.relayActivity.set({
+    status:"ready", totals:{ ...read, dm:1, solo:2, thread:3, mention:100 },
+  }),read);
+  assert.equal(await p.getByRole("img",{name:"106 items need you"}).textContent(),"99+");
+  await p.locator("aside button").nth(3).click();
+  assert.equal(await p.locator("aside [aria-current] .buzz-count-badge").count(),0);
+  assert.equal(await p.locator("aside .buzz-count-badge").textContent(),"4");
+  await p.evaluate(() => update({viewer:"second"}));
+  assert.equal(await p.locator(".csw-dot,.buzz-count-badge").count(),0);
+  assert.equal(await p.evaluate(() => [...retained.values()].every(r => !r.subscribers.size)),true);
+});
+
+test("channel evidence respects membership, mutes, freshness, roster and live changes", async t => {
+  const p = await open(t);
+  await p.evaluate(() => {
+    window.relay = retain(1);
+    const joined = { members:[data.viewer] };
+    relay.roster.set({ channels:[
+      { ...joined,id:"general" }, { ...joined,id:"chat",channelType:"dm",hidden:true },
+      { ...joined,id:"left",viewerMembership:{pubkey:data.viewer,joined:false} },
+      { ...joined,id:"hidden",hidden:true }, { ...joined,id:"old",archived:true },
+      { ...joined,id:"call",huddle:true }, { ...joined,id:"pending",metadataPending:true },
+      { id:"foreign",members:["other"] },
+    ] });
+    window.observed = { coverage:"observed", manual:"none", observedCount:2 };
+    for (const {id} of relay.session.channels.list().channels) relay.row(id).set(observed);
+    relay.session.sidebarPreferences.set({status:"ready",data:{muted:["general","chat"]}});
+    update({});
+  });
+  const dots = () => p.locator("aside .csw-dot").count();
+  assert.equal(await dots(),1);
+  await p.evaluate(() => relay.row("chat").set({ ...observed,coverage:"unknown" }));
+  assert.equal(await dots(),0);
+  await p.evaluate(() => relay.row("general").set({ ...observed,row:{observedCount:2,attentionCount:2} }));
+  assert.equal(await p.locator("aside .buzz-count-badge").textContent(),"2");
+  await p.evaluate(() => relay.row("chat").set({ ...observed,freshness:"stale" }));
+  assert.equal(await p.locator("aside .buzz-count-badge").count(),0);
+  await p.evaluate(() => {
+    relay.roster.set({channels:[{id:"general",viewerMembership:{pubkey:data.viewer,joined:true}}]});
+    relay.row("general").set({ ...observed,manual:"unread" });
+  });
+  assert.equal(await dots(),1);
+  await p.evaluate(() => relay.session.live.set({status:"disconnected"}));
+  assert.equal(await dots(),0);
+  await p.evaluate(() => relay.session.live.set({status:"connected"}));
+  assert.equal(await dots(),1);
+  await p.evaluate(() => relay.roster.set({channels:[]}));
+  assert.equal(await dots(),0);
+  await p.evaluate(() => unload());
+  assert.equal(await p.evaluate(() => relay.subscribers.size),0);
+});
+
+test("late retained sessions, stale totals, replacement, eviction and disposal", async t => {
+  const p = await open(t,false,true);
+  await p.clock.install();
+  await p.evaluate(read => {
+    window.late = retain(1,{ ...read, dm:1 });
+    late.session.sidebarPreferences.set({status:"loading"});
+    window.dispatchEvent(new Event("focus"));
+  },read);
+  const dots = () => p.locator(".csw-tiles .csw-dot").count();
+  assert.equal(await dots(),0);
+  await p.evaluate(() => late.session.sidebarPreferences.set({status:"unsupported"}));
+  assert.equal(await dots(),1);
+  await p.evaluate(read => late.session.relayActivity.set({status:"stale",totals:{ ...read,dm:1 }}),read);
+  assert.equal(await dots(),0);
+  await p.evaluate(read => {
+    window.replacement = retain(1,{ ...read,channel:1 });
+    document.dispatchEvent(new Event("visibilitychange"));
+  },read);
+  assert.equal(await dots(),1);
+  assert.equal(await p.evaluate(() => late.subscribers.size),0);
+  await p.evaluate(() => { retained.clear(); update({}); });
+  assert.equal(await dots(),0);
+  assert.equal(await p.evaluate(() => replacement.subscribers.size),0);
+  await p.evaluate(read => { window.last = retain(1,{ ...read, dm:1 }); },read);
+  await p.clock.runFor(4000);
+  assert.equal(await dots(),1);
+  await p.evaluate(() => { unload(); window.dispatchEvent(new Event("focus")); });
+  await p.clock.runFor(10000);
+  assert.equal(await p.evaluate(() => last.subscribers.size),0);
+});
+
+test("Focus filters channels, fallback count caps and a live clear preserves the open popup", async t => {
+  const p = await open(t);
+  await p.evaluate(read => {
+    delete ui.CountBadge;
+    window.relay = retain(1,{...read,dm:3});
+    relay.session.relayActivity.carried = false;
+    relay.roster.set({ channels:["solo","stream"].map(channelType => ({
+      id:channelType,channelType,members:[data.viewer],
+    })) });
+    relay.row("stream").set({ manual:"none",coverage:"observed",observedCount:120,attentionCount:120 });
+    relay.row("solo").set({ manual:"none",coverage:"observed",row:{markedCount:1} });
+    update({});
+  },read);
+  assert.equal(await p.getByRole("img",{name:"120 items need you"}).textContent(),"99+");
+  await p.evaluate(() => focusMode(true));
+  assert.equal(await p.locator("aside .csw-dot").count(),1);
+  await p.locator("#trigger").focus();
+  await p.keyboard.press("Enter");
+  await p.keyboard.press("ArrowDown");
+  await p.evaluate(() => relay.row("solo").set({manual:"none",coverage:"observed",observedCount:0}));
+  assert.equal(await p.locator(".csw-dot,.csw-count").count(),0);
+  assert.match(await p.locator(".popup :focus").getAttribute("aria-label"),/Fieldwork/);
+  await p.keyboard.press("Escape");
+  assert.doesNotMatch(await p.locator("#trigger").getAttribute("aria-label"),/unread/);
+  assert.equal(await p.locator("#trigger:focus").count(),1);
+  await p.evaluate(() => focusMode(false));
+  assert.equal(await p.locator("aside .csw-count").textContent(),"99+");
+});
+
+test("wrong origin, incomplete and rejected sessions do not break switching", async t => {
+  const p = await open(t,false,true);
+  await p.evaluate(read => {
+    retain(1,{...read,dm:1}).origin = data.memberships[0].id;
+    delete retain(2,{...read,dm:1}).session.live;
+    window.broken = retain(3,{...read,dm:1});
+    broken.session.relayActivity.subscribe = () => { throw Error("session closed"); };
+    update({});
+  },read);
+  assert.equal(await p.locator(".csw-dot").count(),0);
+  assert.equal(await p.evaluate(() => broken.subscribers.size),0);
+  await p.locator(".csw-tiles button").nth(2).click();
+  assert.equal(await p.evaluate(() => data.selected), "https://fieldwork.example.org");
+});

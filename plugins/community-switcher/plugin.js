@@ -72,6 +72,104 @@ export function transition(last, snapshot, previous, apple) {
   return { rows, viewer, active, changed, previous: rows.find(row => row.id === candidate)?.id };
 }
 
+// Observe existing sessions only. Buzz owns connections and unread repair.
+function observeUnread(session, viewer, solo, changed) {
+  const { live, sidebarPreferences, relayActivity, channels, unread } = session;
+  const rows = new Map(), stops = [];
+  let closed = false, queued = false;
+  const watch = { session, viewer, solo, stop() {
+    closed = true;
+    for (const stop of stops) stop();
+    for (const row of rows.values()) row.stop();
+    rows.clear();
+  } };
+  const activity = relayActivity?.mode === "on" && relayActivity.snapshot && relayActivity.subscribe
+    ? relayActivity : undefined;
+  function count() {
+    const prefs = sidebarPreferences.snapshot();
+    if (!["ready","unsupported"].includes(prefs.status) || live.snapshot().status !== "connected") return;
+    if (activity && activity.carried !== false) {
+      const { status, totals } = activity.snapshot();
+      if (totals && status === "stale") return;
+      if (totals && status === "ready") {
+        const attention = totals.dm + totals.solo + totals.thread + totals.mention;
+        if (attention + totals.channel > 0) return { attention };
+        return;
+      }
+    }
+    const muted = new Set(prefs.data?.muted);
+    let attention = 0, any = false;
+    for (const row of rows.values()) {
+      const snap = row.snapshot ??= unread.snapshot(row.target);
+      if (snap.freshness === "stale") return;
+      if (snap.coverage !== "observed") continue;
+      const counts = snap.row ?? snap;
+      attention += counts.attentionCount ?? 0;
+      if ((snap.manual && snap.manual !== "none") || snap.row?.markedCount ||
+          (counts.observedCount > 0 && (row.dm || !muted.has(row.target.channelId) || counts.attentionCount > 0))) any = true;
+    }
+    if (any || attention > 0) return { attention };
+  }
+  function invalidate() {
+    for (const row of rows.values()) row.snapshot = undefined;
+    update();
+  }
+  function update() {
+    if (closed || queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      if (closed) return;
+      const next = count();
+      if (next?.attention === watch.badge?.attention) return;
+      watch.badge = next;
+      changed();
+    });
+  }
+  function roster() {
+    if (closed) return;
+    const ids = new Set();
+    for (const channel of channels.list().channels) {
+      const { id, channelType, viewerMembership } = channel;
+      const dm = channelType === "dm";
+      if (channel.huddle || channel.metadataPending || channel.archived || (!dm && channel.hidden) ||
+          (solo && channelType !== "solo")) continue;
+      if (viewerMembership ? viewerMembership.pubkey !== viewer || !viewerMembership.joined
+        : !channel.members?.includes(viewer)) continue;
+      ids.add(id);
+      if (!rows.has(id)) {
+        const target = { kind:"channel", channelId:id };
+        const row = { target };
+        row.stop = unread.subscribe(target, () => { row.snapshot = undefined; update(); });
+        rows.set(id, row);
+      }
+      rows.get(id).dm = dm;
+    }
+    for (const [id, row] of rows) {
+      if (ids.has(id)) continue;
+      row.stop();
+      rows.delete(id);
+    }
+    update();
+  }
+  try {
+    stops.push(live.subscribe(invalidate));
+    stops.push(sidebarPreferences.subscribe(invalidate));
+    if (activity) stops.push(activity.subscribe(invalidate));
+    if (channels?.subscribeList && channels.list && unread?.subscribe && unread.snapshot) {
+      stops.push(channels.subscribeList(roster, { traffic:false }));
+      roster();
+    }
+    watch.badge = count();
+    return watch;
+  } catch {
+    watch.stop();
+    console.warn("Community Switcher could not observe unread activity");
+  }
+}
+
+const attentionLabel = n => n + (n === 1 ? " item needs you" : " items need you");
+
 const styles = `
 .csw-side .csw-row[aria-current] kbd { background:transparent; color:inherit; box-shadow:none; white-space:nowrap }
 .csw-rail { flex:0 0 56px; display:flex; flex-direction:column; align-items:center; align-self:stretch; gap:4px;
@@ -90,6 +188,18 @@ const styles = `
 .csw-rail button:not([aria-current]):hover { background:var(--affordance-sidebar-hover); color:var(--text-sidebar-hover) }
 .csw-rail button:focus-visible { outline:2px solid var(--border-focus); outline-offset:1px }
 .csw-art { display:grid; place-items:center; width:36px; height:36px; position:relative; font:600 14px system-ui }
+.csw-dot { display:inline-block; vertical-align:middle; width:var(--space-2,8px); height:var(--space-2,8px);
+  border-radius:var(--radius-pill,999px); background:var(--text-navigation-unread,currentColor) }
+.csw-art .csw-dot,.csw-trigger .csw-dot { position:absolute; pointer-events:none;
+  inset-block-start:calc(var(--space-1,4px) * -1); inset-inline-end:calc(var(--space-1,4px) * -1);
+  box-shadow:0 0 0 2px var(--surface-inset) }
+.csw-tiles button:hover .csw-dot { box-shadow:0 0 0 2px var(--affordance-sidebar-hover) }
+.csw-trigger { position:relative; display:inline-flex }
+.csw-trigger .csw-dot { inset-block-start:0; inset-inline-end:0; box-shadow:0 0 0 2px var(--bg-app) }
+.csw-count { display:grid; place-items:center; min-width:1lh; height:1lh; padding-inline:var(--space-1,4px);
+  box-sizing:border-box; font:12px/16px system-ui; font-variant-numeric:tabular-nums; border-radius:var(--radius-pill,999px);
+  background:var(--affordance-subtle,#8883); color:var(--text-subtle) }
+@media (forced-colors:active) { .csw-dot { forced-color-adjust:none; background:ButtonText } }
 .csw-art img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; border-radius:var(--radius-chip,9px) }
 .csw-rail svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round }
 @media (max-width:639px) { .csw-rail { display:none } }
@@ -117,6 +227,10 @@ export function apply(ctx) {
   const ui = ctx.reflect.get("ui") ?? {};
   const sidebar = ctx.reflect.get("sidebarSections");
   const toolbar = ctx.reflect.get("navigationToolbar");
+  const scope = ctx.reflect.get("sidebarScope");
+  const watches = new Map();
+  const badge = row => watches.get(row.id)?.badge;
+  let discovery, popupOpen = false;
   const apple = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
   const history = new Map(), listeners = new Set(), overlays = new Set();
   let state, pending, dismiss, unregister, toolbarTitle, disposed = false;
@@ -189,29 +303,32 @@ export function apply(ctx) {
   dock.append(drawing("M2 2h12v12H2zM6 2v12M9 6l2 2-2 2"));
   rail.append(find, dock);
 
-  function rowLabels({ label, address, keycap, slot }) {
+  function rowLabels(row) {
+    const { label, address, keycap, slot } = row;
+    const mark = badge(row);
+    const suffix = mark?.attention ? ", " + attentionLabel(mark.attention) : mark ? ", unread" : "";
     const name = address ? label + " — " + address : label;
     const spoken = slot === undefined ? "" : (apple ? "Command " : "Control ") + (slot === 0 ? "Shift " : "") + slot;
     return { title: name + (keycap ? " · " + keycap : ""), spoken,
-      aria: "Switch to " + name + (spoken ? ", " + spoken : "") };
+      aria: "Switch to " + name + (spoken ? ", " + spoken : "") + suffix };
   }
 
   function tile(row) {
     const { id, label, slot, icon } = row;
-    const { title, aria } = rowLabels(row);
+    const { title } = rowLabels(row);
     const node = control(title, () => choose(state.rows.find(item => item.id === id)));
-    node.setAttribute("aria-label", aria);
     const art = node.appendChild(document.createElement("span"));
     art.className = "csw-art";
     if (id === null) art.append(drawing(globe));
     else {
-      art.textContent = label.split(/\s+/).slice(0,2).map(word => Array.from(word)[0]).join("").toUpperCase();
+      const initials = art.appendChild(document.createElement("span"));
+      initials.textContent = label.split(/\s+/).slice(0,2).map(word => Array.from(word)[0]).join("").toUpperCase();
       const src = imageSource(icon);
       if (src) {
         const image = document.createElement("img");
         image.alt = "";
         image.referrerPolicy = "no-referrer";
-        image.onload = () => art.replaceChildren(image);
+        image.onload = () => initials.replaceWith(image);
         image.onerror = () => image.remove();
         image.src = src;
       }
@@ -234,6 +351,14 @@ export function apply(ctx) {
     }
     const current = rows.indexOf(active);
     tiles.querySelectorAll("button").forEach((node, i) => {
+      node.setAttribute("aria-label", rowLabels(rows[i]).aria);
+      const dot = node.querySelector(".csw-dot");
+      if (!badge(rows[i])) dot?.remove();
+      else if (!dot) {
+        const mark = node.querySelector(".csw-art").appendChild(document.createElement("span"));
+        mark.className = "csw-dot";
+        mark.setAttribute("aria-hidden","true");
+      }
       if (i === current) node.setAttribute("aria-current", "true");
       else node.removeAttribute("aria-current");
       if (i === current && (rendered?.active?.id !== active.id || previous?.[i]?.id !== active.id)) node.scrollIntoView({ block: "nearest" });
@@ -266,6 +391,78 @@ export function apply(ctx) {
     if (header !== before) emit();
   }
 
+  function ToolbarIcon() {
+    const { rows } = useModel();
+    return h("span", { className:"csw-trigger" }, svg("M2 4h2m3 0h7M2 8h2m3 0h7M2 12h2m3 0h7"),
+      rows.some(badge) && dot());
+  }
+  function syncToolbar() {
+    // Replacing the registration closes Buzz's overflow popover.
+    if (disposed || popupOpen) return;
+    const title = "Switch community" + (state.active ? ", current " + state.active.label : "") +
+      (state.rows.some(badge) ? ", unread in other communities" : "");
+    if (toolbar?.register && title !== toolbarTitle) {
+      const focused = document.activeElement?.matches("button:has(.csw-trigger)");
+      unregister?.();
+      toolbarTitle = title;
+      unregister = toolbar.register({ id: "communities", title, content: Popup,
+        icon: h(ToolbarIcon) });
+      if (focused && document.activeElement === document.body) {
+        document.querySelector(".csw-trigger")?.closest("button")?.focus({ preventScroll:true });
+      }
+    }
+  }
+  function badgesChanged() {
+    state = { ...state };
+    if (rail.isConnected) paint();
+    syncToolbar();
+    emit();
+  }
+  function syncSessions() {
+    const { viewer, rows, active } = state;
+    const solo = !!scope?.snapshot?.().some(entry => entry.scope === "solo");
+    const keep = new Set();
+    let changed = false;
+    for (const row of rows) {
+      if (!row.url || row === active) continue;
+      let relay;
+      try { relay = reader.retained({ viewer, communityOrigin:row.url }); }
+      catch { continue; } // Deployment policy can reject an origin.
+      if (relay?.status !== "ready" || relay.viewer !== viewer || (relay.origin && relay.origin !== row.url)) continue;
+      const { session } = relay;
+      if (!session?.live?.subscribe || !session.live.snapshot ||
+          !session.sidebarPreferences?.subscribe || !session.sidebarPreferences.snapshot) continue;
+      const old = watches.get(row.id);
+      if (old?.session !== session || old.viewer !== viewer || old.solo !== solo) {
+        old?.stop();
+        watches.delete(row.id);
+        changed = true;
+        const watch = observeUnread(session, viewer, solo, badgesChanged);
+        if (!watch) continue;
+        watches.set(row.id, watch);
+      }
+      keep.add(row.id);
+    }
+    for (const [id, watch] of watches) {
+      if (keep.has(id)) continue;
+      watch.stop();
+      watches.delete(id);
+      changed = true;
+    }
+    return changed;
+  }
+  // The reader publishes membership changes, but background sessions open
+  // independently after the foreground repair and up to 3s of jitter.
+  function discover(attempt = 0, refreshing = false) {
+    clearTimeout(discovery);
+    if (disposed || typeof reader.retained !== "function") return;
+    if (syncSessions() && !refreshing) badgesChanged();
+    if (attempt < 6 && state.rows.some(row => row.url && row !== state.active && !watches.has(row.id))) {
+      discovery = setTimeout(() => discover(attempt + 1), 500 * 2 ** attempt);
+    }
+  }
+  const rediscover = () => discover();
+
   function refresh() {
     const snapshot = reader.snapshot();
     const next = transition(state, snapshot, history.get(snapshot.viewer), apple);
@@ -281,6 +478,7 @@ export function apply(ctx) {
     state = next;
     const metadata = next.active && next.active.label + (next.active.keycap ? " · " + next.active.keycap : "");
     next.metadata = metadata;
+    discover(0, true);
     syncRail();
     if (switched) {
       pending = undefined;
@@ -292,13 +490,7 @@ export function apply(ctx) {
     if (next.changed && next.pref.checked) {
       notify("Switched to " + metadata, "success");
     }
-    const title = "Switch community" + (next.active ? ", current " + next.active.label : "");
-    if (toolbar?.register && title !== toolbarTitle) {
-      unregister?.();
-      toolbarTitle = title;
-      unregister = toolbar.register({ id: "communities", title, content: Popup,
-        icon: svg("M2 4h2m3 0h7M2 8h2m3 0h7M2 12h2m3 0h7") });
-    }
+    syncToolbar();
     emit();
   }
 
@@ -323,6 +515,18 @@ export function apply(ctx) {
     return h("svg", { width: 16, height: 16, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor",
       strokeWidth: 1.5, strokeLinecap: "round", "aria-hidden": true }, h("path", { d }));
   }
+  function dot() {
+    return h("span", { className:"csw-dot", "aria-hidden":true });
+  }
+  function indicator(row) {
+    const mark = badge(row);
+    if (!mark) return null;
+    const count = mark.attention;
+    if (!count) return dot();
+    const label = attentionLabel(count);
+    return ui.CountBadge ? h(ui.CountBadge, { count, label })
+      : h("span", { className:"csw-count", role:"img", "aria-label":label }, count > 99 ? "99+" : count);
+  }
   function button(row, props = {}) {
     const { label, icon, keycap } = row;
     const active = row === state.active;
@@ -335,6 +539,7 @@ export function apply(ctx) {
         : h("span", null, Array.from(label)[0]),
     h("span", { className: "csw-name" }, label),
     active && h("span", null, "✓"),
+    indicator(row),
     props.role && row.id === state.previous && h("small", null, "Previous"),
     keycap && (ui.KeyboardShortcut ? h(ui.KeyboardShortcut, { text: keycap, label: spoken }) : h("kbd", null, keycap)));
   }
@@ -354,6 +559,10 @@ export function apply(ctx) {
     return true;
   }
   function Popup({ close }) {
+    useLayoutEffect(() => {
+      popupOpen = true;
+      return () => { popupOpen = false; queueMicrotask(syncToolbar); };
+    }, []);
     useOverlay(close);
     const { rows, message } = useModel();
     const list = useRef(null);
@@ -432,11 +641,20 @@ export function apply(ctx) {
     document.head.append(style);
     wide.addEventListener("change", layoutChanged);
     const off = reader.subscribe(refresh);
+    const offScope = scope?.subscribe?.(rediscover);
+    window.addEventListener("focus", rediscover);
+    document.addEventListener("visibilitychange", rediscover);
     refresh();
     return () => {
       disposed = true;
       pending = undefined;
       off();
+      offScope?.();
+      window.removeEventListener("focus", rediscover);
+      document.removeEventListener("visibilitychange", rediscover);
+      clearTimeout(discovery);
+      for (const watch of watches.values()) watch.stop();
+      watches.clear();
       wide.removeEventListener("change", layoutChanged);
       cancelAnimationFrame(focusFrame);
       syncRail();

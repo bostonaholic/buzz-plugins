@@ -1,12 +1,24 @@
 # Community Switcher
 
-[![Fieldwork selected in the far-left rail with its shortcut and confirmation](./demo-poster.png)](./demo.mp4)
+[![Fieldwork selected with unread dots on Northstar and Sandbox](./demo-poster.png)](./demo.mp4)
 
 [Watch the demo (mp4)](./demo.mp4)
 
 Click an icon in the far-left rail to switch communities. The vertical mark
 shows the active community. Numbers 1–9 follow Buzz’s default shortcut order.
 Personal space is the globe marked ⇧0. Hover for the full name, address and shortcut.
+
+A dot on an icon means that community has unread activity. The toolbar
+dot means another community has unread activity. Open the list or search
+to see a count for items that need you, such as mentions and direct messages.
+Personal space and the current community never show indicators.
+
+The plugin reads unread totals or channel counts from sessions Buzz already
+keeps open. It opens no connections for notifications and saves no counts.
+Indicators stay hidden when Buzz has no fresh data. A background session
+that starts late may appear after you refocus Buzz. Channel counts respect
+mutes and the Solo sidebar restriction. Other plugins’ notification filters
+are unavailable, so counts can differ from Buzz’s own switcher.
 
 The rail uses Buzz Desktop’s workspace layout on 1.0.21. The collapsible
 Communities card in Channels takes its place on older versions, below 640px,

@@ -11,6 +11,11 @@ style.textContent = `
 --text-sidebar-hover:var(--text-standard);--text-sidebar-selected:var(--text-standard);--text-navigation-selected:var(--text-standard)}
 :root.dark{--text-standard:#f3f4f7;--text-subtle:#bdc4d1;--surface-popover:#202227;--side:#181a1e;
 --affordance-sidebar-hover:#333742;--surface-sidebar-selected:#404653;--border-focus:#91bcff}
+.buzz-count-badge{display:grid;place-items:center;min-width:16px;height:16px;box-sizing:border-box;
+padding:0 4px;font:12px system-ui;border-radius:999px;background:#8883;color:var(--text-subtle)}
+:root{--text-navigation-unread:#262626;--bg-app:#f5f5f6}
+:root.dark{--text-navigation-unread:#fff;--bg-app:#101010}
+#trigger>span{display:grid;width:16px;height:16px;overflow:hidden}
 body{margin:0;font:14px system-ui;color:var(--text-standard);background:var(--surface-popover)}
 button{color:inherit;background:none;border:none;cursor:pointer}
 header{height:48px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;background:var(--side)}
@@ -66,7 +71,7 @@ function Host() {
   const active = data.memberships.find(row => row.id === data.selected)?.name ?? "Personal space";
   return h(React.Fragment, null,
     h("header", null, h("strong", null, "Buzz   /   " + active),
-      toolbar && h("button", { id:"trigger", "aria-label": toolbar.title, onClick: () => show("popup") }, toolbar.icon)),
+      toolbar && h("button", { id:"trigger", "aria-label": toolbar.title, onClick: () => show("popup") }, h("span", null, toolbar.icon))),
     h("div", { className:"shell-body" }, h("div", null,
       h("div", { className:"shell-content", key:window.shellKey },
         h("aside", { id:"shell-navigation" }, side && h(Card, { side }), h("h4", null, "Channels")),
@@ -83,7 +88,9 @@ function register(key, value) {
   effects.push(remove);
   return remove;
 }
-const ui = {
+const ui = window.ui = {
+  CountBadge: ({ count, label }) => h("span", { className:"buzz-count-badge", role:"img", "aria-label":label },
+    count > 99 ? "99+" : count),
   KeyboardShortcut: ({ text }) => h("kbd", null, text),
   Avatar: ({ src, fallback }) => src ? h("img", { width:18, height:18, src, alt:"" }) : fallback[0],
   SwitchPreferenceRow: ({ label, checked, onCheckedChange, feedback }) => h("label", null,
@@ -95,16 +102,61 @@ const ui = {
     return () => node.remove();
   },
 };
-const services = { ui, sidebarSections:{ cardLifecycle:true, registerCard:c => register("side",c) },
+const restrictions = new Set();
+window.focusMode = enabled => {
+  window.soloOnly = enabled;
+  for (const fn of restrictions) fn();
+};
+const services = { ui, sidebarScope:{
+  snapshot:() => window.soloOnly ? [{scope:"solo"}] : [],
+  subscribe(fn) { restrictions.add(fn); return () => restrictions.delete(fn); },
+}, sidebarSections:{ cardLifecycle:true, registerCard:c => register("side",c) },
   navigationToolbar:{ register:c => register("toolbar",c) } };
 window.update = patch => {
   Object.assign(data, patch);
   for (const listener of listeners) listener();
   render();
 };
+const retained = window.retained = new Map();
+window.retain = (index, totals) => {
+  const origin = data.memberships[index].id;
+  const subscribers = new Set();
+  function store(value) {
+    const listeners = new Set();
+    return {
+      snapshot: () => value,
+      set(next) { value = next; for (const notify of [...listeners]) notify(); },
+      subscribe(fn) {
+        const notify = () => fn();
+        subscribers.add(notify);
+        listeners.add(notify);
+        return () => { subscribers.delete(notify); listeners.delete(notify); };
+      },
+    };
+  }
+  const roster = store({ channels:[] });
+  const rows = new Map();
+  function row(id) {
+    if (!rows.has(id)) rows.set(id, store({ manual:"none", coverage:"observed", observedCount:0 }));
+    return rows.get(id);
+  }
+  const session = {
+    live:store({ status:"connected" }), sidebarPreferences:store({ status:"ready" }),
+    channels:{ list:roster.snapshot, subscribeList:roster.subscribe },
+    unread:{
+      snapshot:target => row(target.channelId).snapshot(),
+      subscribe:(target, fn) => row(target.channelId).subscribe(fn),
+    },
+    relayActivity:{ mode:"on", ...store({ status:"ready", totals }) },
+  };
+  const relay = { status:"ready", viewer:data.viewer, origin, session, subscribers, roster, row };
+  retained.set(origin, relay);
+  return relay;
+};
 const ctx = {
   react: React, effect: fn => effects.push(fn()), reflect:{ get:key => services[key] },
-  communityReader:{ snapshot:() => data, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } },
+  communityReader:{ retained:({ communityOrigin }) => retained.get(communityOrigin),
+    snapshot:() => data, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } },
   pages:{ registerQuickView:c => register("palette",c), openQuickView:id => {
     if (id !== registry.palette.id) throw Error(id);
     show("palette");
@@ -140,7 +192,7 @@ Object.assign(window, { show, registry, listeners,
       const url = URL.createObjectURL(new Blob([code], { type:"text/javascript" }));
       try { module = await import(url); } finally { URL.revokeObjectURL(url); }
     }
-    if (legacy) { delete services.navigationToolbar; delete services.sidebarSections.cardLifecycle; delete services.ui; }
+    if (legacy) { delete ctx.communityReader.retained; delete services.navigationToolbar; delete services.sidebarSections.cardLifecycle; delete services.ui; }
     loading = true;
     module.apply(ctx);
     loading = false;

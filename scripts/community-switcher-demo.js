@@ -2,6 +2,10 @@ import "../tests/community-fixture.js";
 import { createElement as h } from "react";
 
 data.memberships.length = 4;
+const read = { dm:0, solo:0, thread:0, mention:0, channel:0 };
+retain(1, { ...read, channel:1 });
+retain(3, { ...read, mention:1 });
+retain(0, { ...read, channel:2 });
 Object.defineProperty(navigator, "platform", { value:"MacIntel" });
 const style = document.createElement("style");
 style.textContent = `
@@ -45,8 +49,9 @@ window.frameAt = i => {
   pointer.style.left = (410 + (row.left + 24 - 410) * ease) + "px";
   pointer.style.top = (410 + (row.top + 15 - 410) * ease) + "px";
   pointer.hidden = i > 62;
-  hint.textContent = i < 60 ? "See each community’s shortcut" : i < 120 ? "Click an icon to switch"
+  hint.textContent = i < 60 ? "Dots show unread communities" : i < 120 ? "Click an icon to switch"
     : i < 180 ? "⌘3   Switch by number" : i < 270 ? "⌘⇧D   Find a community"
     : i < 330 ? "Enter   Open Sandbox" : "⌘Y   Return to Loomhouse";
+  if (i === 75 || i === 280) retained.get(data.selected).session.relayActivity.set({ status:"ready", totals:read });
   if ([176, 328].includes(i)) document.querySelector("output")?.remove();
 };
