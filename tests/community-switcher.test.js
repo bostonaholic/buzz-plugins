@@ -20,22 +20,27 @@ test("slot order, canonical origin, real names, cascading collisions and icon pr
   assert.equal(rows[5].url, undefined);
   assert.equal(destinations(joined,true)[1].keycap, "⌘1");
 });
-test("silent baseline and reset, previous Personal, removed previous and reorder", () => {
+test("history baseline and reset, previous Personal, removed previous and reorder", () => {
   const snapshot = { status:"ready", viewer:"a", memberships:joined, selected:null };
   const a = transition(undefined,snapshot);
-  assert.equal(a.changed,false);
+  assert.equal(a.previous,undefined);
   const b = transition(a,{...snapshot,selected:joined[1].id});
   assert.equal(b.previous,null);
-  assert.equal(b.changed,true);
   const c = transition(b,{...snapshot,selected:joined[1].id,memberships:[...joined].reverse()},b.previous);
-  assert.equal(c.changed,false);
+  assert.equal(c.previous,null);
   assert.equal(transition(c,{...snapshot,memberships:[]}).previous,undefined);
-  assert.equal(transition(c,{...snapshot,viewer:"b"}).changed,false);
+  assert.equal(transition(c,{...snapshot,viewer:"b"}).previous,undefined);
 });
-test("legacy confirmation values enable the rail", () => {
-  assert.deepEqual(preference(null),{checked:true,rail:true});
-  assert.deepEqual(preference("false"),{checked:false,rail:true});
-  for (const raw of ["{","null","1",'"false"']) assert.match(preference(raw).feedback,/not saved/);
+test("rail preference accepts legacy values and warns on corrupt data", () => {
+  for (const raw of [null,"true","false",'{"checked":false,"rail":true}']) {
+    assert.deepEqual(preference(raw),{rail:true});
+  }
+  for (const raw of ['{"rail":false}','{"checked":true,"rail":false}']) {
+    assert.deepEqual(preference(raw),{rail:false});
+  }
+  for (const raw of ["{","null","1",'"false"','{}','{"rail":"false"}','{"checked":1,"rail":false}']) {
+    assert.deepEqual(preference(raw),{rail:true,feedback:"Preference not saved"});
+  }
 });
 
 let browser;
@@ -101,9 +106,9 @@ test("palette focus, filter, stable height, digit and IME handling, wrap, Enter 
   await key("3");
   await key("Control+Shift+d");
   await key("Escape");
-  assert.deepEqual(await p.evaluate(() => [calls.length,notices.length,data.selected]),[2,2,"https://loomhouse.example.org"]);
+  assert.deepEqual(await p.evaluate(() => [calls.length,notices.length,data.selected]),[2,0,"https://loomhouse.example.org"]);
 });
-test("native switches close the palette, update numbering and history, dismiss prior toast", async t => {
+test("native, previous and sidebar switches update history silently", async t => {
   const p = await open(t);
   await p.evaluate(() => { data.memberships[1].publishedName="Hydrated"; update({memberships:data.memberships.reverse()}); });
   await p.keyboard.press("Control+Shift+d");
@@ -112,14 +117,15 @@ test("native switches close the palette, update numbering and history, dismiss p
   await p.keyboard.press("Control+Shift+d");
   await p.keyboard.press("Control+3");
   assert.equal(await p.getByRole("dialog").count(),0);
-  assert.deepEqual(await p.evaluate(() => [calls.length,notices.length]),[0,2]);
-  assert.match(await p.locator("output").innerText(),/Team 9 · .*3$/);
+  assert.deepEqual(await p.evaluate(() => [calls.length,notices.length]),[0,0]);
+  assert.match(await p.evaluate(() => registry.side.state.snapshot().metadata),/Team 9 · .*3$/);
   await p.evaluate(() => { run("previous"); run("previous"); });
   assert.equal(await p.evaluate(() => data.selected), "https://team9.example.org");
   await p.locator("aside button").first().click();
   assert.equal(await p.evaluate(() => calls.at(-1).scope),null);
   await p.evaluate(() => { run("previous"); run("previous"); update({memberships:[]}); run("previous"); });
   assert.deepEqual(await p.evaluate(() => [calls.length,data.selected,registry.previous.when()]),[5,null,false]);
+  assert.deepEqual(await p.evaluate(() => notices),[]);
 });
 test("legacy services, loading, unavailable, empty and one membership", async t => {
   const p = await open(t,true);
@@ -134,6 +140,18 @@ test("legacy services, loading, unavailable, empty and one membership", async t 
   assert.equal(await p.locator("aside button").count(),2);
   await p.evaluate(() => update({memberships:[],selected:null}));
   assert.equal(await p.locator("aside button").count(),1);
+});
+test("a successful retry clears the switch error without another toast", async t => {
+  const p = await open(t);
+  const fieldwork = p.locator("aside button").nth(2);
+  await p.evaluate(() => { window.hold = true; });
+  await fieldwork.click();
+  await p.evaluate(() => { deferred.shift().resolve({status:"failed"}); window.hold = false; });
+  assert.equal(await p.locator("output").innerText(),"Couldn’t switch to Fieldwork");
+  await fieldwork.click();
+  assert.equal(await fieldwork.getAttribute("aria-current"),"true");
+  assert.equal(await p.locator("output").count(),0);
+  assert.deepEqual(await p.evaluate(() => notices),["Couldn’t switch to Fieldwork"]);
 });
 test("failures, cancellation, supersession, removal, viewer change, unload and reactivation", async t => {
   const p = await open(t);
@@ -158,13 +176,14 @@ test("failures, cancellation, supersession, removal, viewer change, unload and r
   assert.deepEqual(await p.evaluate(() => [notices,listeners.size,Object.keys(registry),document.querySelectorAll("output").length]),
     [["Couldn’t switch to Fieldwork","Couldn’t switch to Fieldwork"],0,[],0]);
   await p.evaluate(async () => { await load(); update({selected:null}); });
-  assert.deepEqual(await p.evaluate(() => [listeners.size,notices.length]),[1,3]);
+  assert.deepEqual(await p.evaluate(() => [listeners.size,notices.length]),[1,2]);
 });
 test("viewer isolation, preference reload, corrupt and denied writes", async t => {
   const p = await open(t);
   await p.evaluate(() => show("settings"));
-  const box = p.getByRole("checkbox", {name:/Show confirmation/});
-  await box.click();
+  assert.equal(await p.getByRole("checkbox").count(),1);
+  const box = p.getByRole("checkbox", {name:/far-left/});
+  assert.deepEqual(await p.evaluate(() => JSON.parse(localStorage.getItem(localStorage.key(0)))),{rail:false});
   await p.evaluate(async () => { update({selected:null}); unload(); await load(); show("settings"); });
   assert.equal(await box.isChecked(),false);
   assert.deepEqual(await p.evaluate(() => notices),[]);
@@ -280,8 +299,8 @@ test("rail precedes shell, guards images, switches from fresh rows and docks", a
   await buttons.nth(1).click();
   await buttons.nth(2).click();
   assert.equal(await buttons.nth(2).getAttribute("aria-current"),"true");
-  assert.match(await p.locator("output").innerText(),/Fieldwork · .*2/);
-  assert.deepEqual(await p.evaluate(() => [calls.length,notices.length,registry.side.state.snapshot().hidden]),[1,1,true]);
+  assert.match(await buttons.nth(2).getAttribute("title"),/Fieldwork .*2$/);
+  assert.deepEqual(await p.evaluate(() => [calls.length,notices.length,registry.side.state.snapshot().hidden]),[1,0,true]);
   await p.getByRole("button",{name:/Find a community/}).click();
   assert.equal(await p.getByRole("combobox").count(),1);
   await p.keyboard.press("Escape");
@@ -416,7 +435,7 @@ test("Personal shortcut aliases, readiness, scope and active no-op", async t => 
   assert.deepEqual(result, {
     title:"Switch to Personal space", allowInEditable:true, ready:[true,false,false,false,true],
     binding:[{mod:true,shift:true,key:"0"},{mod:true,shift:true,key:")"}],
-    calls:[{version:1,kind:"page",pluginId:"buzz.channels",pageId:"channels",scope:null}], count:1,
+    calls:[{version:1,kind:"page",pluginId:"buzz.channels",pageId:"channels",scope:null}], count:0,
   });
 });
 
@@ -453,7 +472,7 @@ for (const [platform, chord, spoken] of [["MacIntel","⌘⇧0","Command"],["Linu
     await input.fill("");
     await input.press("0");
     assert.equal(await p.getByRole("dialog").count(),0);
-    assert.equal(await p.locator("output").innerText(),"Switched to " + title);
+    assert.deepEqual(await p.evaluate(() => notices),[]);
     assert.equal(await p.evaluate(() => registry.side.state.snapshot().metadata),title);
     assert.deepEqual(await p.evaluate(() => calls.map(c => c.scope)),[null]);
   });

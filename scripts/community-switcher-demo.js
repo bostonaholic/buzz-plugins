@@ -53,5 +53,4 @@ window.frameAt = i => {
     : i < 180 ? "⌘3   Switch by number" : i < 270 ? "⌘⇧D   Find a community"
     : i < 330 ? "Enter   Open Sandbox" : "⌘Y   Return to Loomhouse";
   if (i === 75 || i === 280) retained.get(data.selected).session.relayActivity.set({ status:"ready", totals:read });
-  if ([176, 328].includes(i)) document.querySelector("output")?.remove();
 };

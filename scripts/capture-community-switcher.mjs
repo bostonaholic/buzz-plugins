@@ -17,7 +17,10 @@ try {
     await page.evaluate(frame => frameAt(frame), i);
     if (i === 0) assert.equal(await page.locator(".csw-tiles .csw-dot").count(), 2);
     if (i === 60) await page.locator(".csw-tiles button").nth(2).click();
-    if (i === 75) assert.equal(await page.locator("output").innerText(), "Switched to Fieldwork · ⌘2");
+    if (i === 75) {
+      assert.equal(await active.getAttribute("title").then(text => text.split(" — ")[0]), "Fieldwork");
+      assert.deepEqual(await page.evaluate(() => notices), []);
+    }
     if (i === 120) await page.keyboard.press("Meta+3");
     if (i === 180) await page.keyboard.press("Meta+Shift+d");
     if (i === 195) {
@@ -37,7 +40,8 @@ try {
       status:"ready", totals:{ dm:1, solo:0, thread:0, mention:0, channel:0 },
     });
   });
-  await page.evaluate(() => { document.querySelector("output")?.remove(); document.querySelector("#hint").remove(); });
+  assert.deepEqual(await page.evaluate(() => notices), []);
+  await page.evaluate(() => document.querySelector("#hint").remove());
   for (const theme of ["light","dark"]) {
     await page.evaluate(t => document.documentElement.className = t, theme);
     for (const view of ["rail","palette"]) {

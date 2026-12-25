@@ -40,8 +40,8 @@ a private alias instead of an address, use Buzz’s own switcher for that entry.
 The plugin reads joined communities and selection, loads their icons and
 requests navigation. Rail icons can make HTTPS requests to image hosts. It registers sidebar, settings, shortcut and
 palette controls. It requests no extra host permissions. The previous destination
-stays in memory per viewer until unload. Rail and confirmation settings are saved
-in local storage per viewer. Change them in Settings → Community Switcher.
+stays in memory per viewer until unload. The rail setting is saved in local storage
+per viewer.
 
 The demo runs this module with fictional data and simulated Buzz controls,
 navigation, keyboard dispatch, themes and notifications. From the repository

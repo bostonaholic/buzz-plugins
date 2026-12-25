@@ -48,14 +48,14 @@ function imageSource(value) {
 }
 
 export function preference(raw) {
-  const defaults = { checked:true, rail:true };
+  const defaults = { rail:true };
   if (raw == null) return defaults;
   try {
     const value = JSON.parse(raw);
-    if (typeof value === "boolean") return { checked:value, rail:true };
-    if (typeof value?.checked === "boolean") defaults.checked = value.checked;
-    if (typeof value?.rail === "boolean") defaults.rail = value.rail;
-    if (typeof value?.checked === "boolean" && typeof value?.rail === "boolean") return defaults;
+    if (typeof value === "boolean") return defaults;
+    if (typeof value?.rail === "boolean" && (value.checked === undefined || typeof value.checked === "boolean")) {
+      return { rail:value.rail };
+    }
   } catch { /* Invalid data uses the defaults until the next write. */ }
   return { ...defaults, feedback:"Preference not saved" };
 }
@@ -69,7 +69,7 @@ export function transition(last, snapshot, previous, apple) {
   const active = rows.find(row => row.id === selected);
   const changed = !!active && last?.viewer === viewer && !!last.active && last.active.id !== selected;
   const candidate = changed ? last.active.id : previous;
-  return { rows, viewer, active, changed, previous: rows.find(row => row.id === candidate)?.id };
+  return { rows, viewer, active, previous: rows.find(row => row.id === candidate)?.id };
 }
 
 // Observe existing sessions only. Buzz owns connections and unread repair.
@@ -251,10 +251,6 @@ export function apply(ctx) {
   function useOverlay(close) {
     useLayoutEffect(() => { overlays.add(close); return () => overlays.delete(close); }, [close]);
   }
-  function notify(message, tone) {
-    dismiss?.();
-    dismiss = ui.toast?.({ message, tone });
-  }
   const wide = matchMedia("(min-width: 640px)");
   const rail = document.createElement("nav");
   rail.className = "csw-rail";
@@ -284,7 +280,7 @@ export function apply(ctx) {
   find.append(drawing("M11 6.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 1 1 9 0M10 10l4 4"));
   const dock = control("Use sidebar card", () => {
     const viewer = state.viewer;
-    save(viewer, { rail: false });
+    save(viewer, false);
     focusFrame = requestAnimationFrame(() => {
       if (viewer !== state.viewer || rail.isConnected || document.activeElement !== document.body) return;
       const side = document.querySelector(".csw-side");
@@ -451,8 +447,7 @@ export function apply(ctx) {
     }
     const switched = reset || next.active?.id !== state?.active?.id;
     state = next;
-    const metadata = next.active && next.active.label + (next.active.keycap ? " · " + next.active.keycap : "");
-    next.metadata = metadata;
+    next.metadata = next.active && next.active.label + (next.active.keycap ? " · " + next.active.keycap : "");
     discover(0, true);
     syncRail();
     if (switched) {
@@ -462,9 +457,6 @@ export function apply(ctx) {
       dismiss = undefined;
     }
     if (pending && !next.rows.some(row => row.id === pending.id)) pending = undefined;
-    if (next.changed && next.pref.checked) {
-      notify("Switched to " + metadata, "success");
-    }
     emit();
   }
 
@@ -482,7 +474,10 @@ export function apply(ctx) {
     } catch { result = { status: "failed" }; }
     if (pending !== attempt) return;
     pending = undefined;
-    if (result.status === "failed") notify("Couldn’t switch to " + row.label, "error");
+    if (result.status === "failed") {
+      dismiss?.();
+      dismiss = ui.toast?.({ message:"Couldn’t switch to " + row.label, tone:"error" });
+    }
   }
 
   function svg(d) {
@@ -561,33 +556,25 @@ export function apply(ctx) {
       !current && h("div", { role: "status" }, message || "No matches")),
       h("div", { className: "csw-foot" }, "↑↓ Move · Enter Switch · 0–9 Jump · Esc Close"));
   }
-  function save(viewer, patch) {
+  function save(viewer, rail) {
     if (disposed || !viewer || viewer !== state.viewer) return;
-    const { checked, rail } = { ...state.pref, ...patch };
-    const pref = { checked, rail };
+    const pref = { rail };
     try { localStorage.setItem(storageKey(viewer), JSON.stringify(pref)); }
     catch { pref.feedback = "Preference not saved"; }
     state = { ...state, pref };
-    if (!checked) { dismiss?.(); dismiss = undefined; }
     syncRail();
     emit();
   }
   function Settings() {
     const { viewer, pref, message } = useModel();
     if (!viewer) return h("div", null, message);
-    function toggle(field, label, description) {
-      const checked = pref[field];
-      const onCheckedChange = value => save(viewer, { [field]: value });
-      return ui.SwitchPreferenceRow ? h(ui.SwitchPreferenceRow, { label, description, checked, onCheckedChange })
-        : h("label", null, h("input", { type:"checkbox", checked, onChange:e => onCheckedChange(e.target.checked) }),
-          label, h("p", null, description));
-    }
+    const label = "Show far-left community rail";
+    const description = "Turn off for the collapsible sidebar card. Buzz Desktop falls back to the card on narrow windows or unsupported workspace layouts.";
+    const onCheckedChange = value => save(viewer, value);
     return h("div", null,
-      toggle("rail", "Show far-left community rail",
-        "Turn off for the collapsible sidebar card. Buzz Desktop falls back to the card on narrow windows or unsupported workspace layouts."),
-      toggle("checked", "Show confirmation when switching communities",
-        "Buzz defaults: " + (apple ? "⌘1–⌘9 and ⌘⇧[ / ⌘⇧]" : "Ctrl+1–Ctrl+9 and Ctrl+Shift+[ / ]") +
-        ". Change keys in Settings → Shortcuts. Badges show defaults."),
+      ui.SwitchPreferenceRow ? h(ui.SwitchPreferenceRow, { label, description, checked:pref.rail, onCheckedChange })
+        : h("label", null, h("input", { type:"checkbox", checked:pref.rail, onChange:e => onCheckedChange(e.target.checked) }),
+          label, h("p", null, description)),
       pref.feedback && h("p", { role:"alert" }, pref.feedback));
   }
 
