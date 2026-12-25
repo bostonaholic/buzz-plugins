@@ -1,4 +1,4 @@
-export const inject = ["react", "pages", "navigation", "relay", "communityReader", "agents", "conversation"];
+export const inject = ["react", "pages", "navigation", "relay", "communityReader", "settingsCards", "agents", "conversation"];
 
 function shortTitle(value) {
   const title = typeof value === "string" && value.trim();
@@ -26,6 +26,28 @@ function storeKey(viewer, origin) {
   return "bostonaholic.todo-list.store.v1:" + JSON.stringify([viewer, origin]);
 }
 
+function settingsKey(viewer) {
+  return "bostonaholic.todo-list.settings.v1:" + JSON.stringify(viewer);
+}
+
+function isGlobal(viewer) {
+  try {
+    const value = JSON.parse(localStorage.getItem(settingsKey(viewer)));
+    return value?.scope === "global" && Object.keys(value).length === 1;
+  } catch { return false; }
+}
+
+function origin(id) {
+  if (!/^(wss|https):\/\/[^/?#\\\s@]+\/?$/i.test(id) || id.length > 2048) return;
+  try {
+    const url = new URL(id);
+    url.protocol = "https:";
+    if (url.hostname === "." || url.hostname.endsWith("..")) return;
+    url.hostname = url.hostname.replace(/\.$/, "");
+    return url.origin;
+  } catch { return; }
+}
+
 function read(key) {
   const raw = localStorage.getItem(key);
   if (raw === null) return [];
@@ -44,8 +66,9 @@ function suggestedTitle(content) {
   catch { return ""; }
 }
 
-function openItem(items, channelId, messageId) {
-  return items?.find(i => !i.completed && i.channelId === channelId && i.messageId === messageId);
+function openItem(items, channelId, messageId, communityOrigin) {
+  return items?.find(i => !i.completed && i.channelId === channelId && i.messageId === messageId &&
+    (!i.origin || i.origin === communityOrigin));
 }
 
 function newItem(title, channelId, messageId, threadRootId) {
@@ -95,20 +118,53 @@ export function apply(ctx) {
   const listeners = new Set(), reads = new Set();
   let state, key, snapshot = {}, disposed = false;
 
-  function current() {
+  function currentViewer() {
+    if (disposed) return;
+    const { status, viewer } = ctx.communityReader.snapshot();
+    if (status === "ready") return viewer;
+  }
+
+  function retained(viewer, communityOrigin) {
+    try { return ctx.communityReader.retained({ viewer, communityOrigin }); }
+    catch { return; }
+  }
+
+  function communities(viewer) {
+    const names = new Map();
+    for (const { id, name, localName, publishedName } of ctx.communityReader.snapshot().memberships) {
+      let url = origin(id);
+      if (!url) {
+        const held = retained(viewer, id);
+        if (held?.viewer === viewer) url = origin(held.origin);
+      }
+      if (url) names.set(url, localName || publishedName || name || new URL(url).host);
+    }
+    return names;
+  }
+
+  function globalItems(viewer) {
+    return [...communities(viewer)].flatMap(([origin, community]) =>
+      read(storeKey(viewer, origin)).map(item => ({ ...item, origin, community })))
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  function active() {
     const now = ctx.relay.snapshot();
-    if (!disposed && state && now.status === "ready" && now.scope === state.scope &&
-        now.origin === state.origin && now.viewer === state.viewer && now.session === state.session)
-      return state;
+    if (now.status === "ready" && now.scope && now.viewer && now.viewer === currentViewer() &&
+        now.origin && now.session && retained(now.viewer, now.origin)?.session === now.session)
+      return now;
+  }
+
+  function current(now = active()) {
+    if (state && now && now.scope === state.scope && now.origin === state.origin &&
+        now.viewer === state.viewer && now.session === state.session) return state;
   }
 
   function target(client) {
     const { pubkey, owner, communityOrigin } = client;
-    if (disposed || pubkey === owner ||
+    if (owner !== currentViewer() || pubkey === owner ||
         ![pubkey, owner, communityOrigin].every(value => typeof value === "string" && value.trim())) return;
-    let now;
-    try { now = ctx.communityReader.retained({ viewer: owner, communityOrigin }); }
-    catch { return; }
+    const now = retained(owner, communityOrigin);
     if (now?.status === "ready" && now.scope && now.viewer === owner && now.origin === communityOrigin && now.session)
       return { ...now };
   }
@@ -120,18 +176,20 @@ export function apply(ctx) {
 
   function load() {
     if (disposed) return;
-    if (!current()) {
-      const now = ctx.relay.snapshot();
-      state = now.status === "ready" && now.scope && now.viewer && now.origin ? { ...now } : undefined;
+    const viewer = currentViewer();
+    const global = !!viewer && isGlobal(viewer);
+    const now = active();
+    if (!now || !current(now)) {
+      state = now && { ...now };
       key = state && storeKey(state.viewer, state.origin);
     }
-    try { publish({ items: key && read(key) }); }
-    catch { publish({ error: "Can't read the to-do list on this device." }); }
+    try { publish({ viewer, global, items: global ? globalItems(viewer) : key && read(key) }); }
+    catch { publish({ viewer, global, error: "Can't read the to-do list on this device." }); }
   }
 
   function save(items, targetKey = key) {
     localStorage.setItem(targetKey, JSON.stringify({ version: 1, items }));
-    if (targetKey === key) load();
+    if (targetKey === key || snapshot.global) load();
   }
 
   function subscribe(listener) {
@@ -144,20 +202,53 @@ export function apply(ctx) {
     style.textContent = styles();
     document.head.append(style);
     function storage(event) {
-      if (event.key === null || event.key === key) load();
+      if (event.key === null || event.key === key || event.key === settingsKey(snapshot.viewer) ||
+          (snapshot.global && event.key.startsWith("bostonaholic.todo-list.store.v1:"))) load();
     }
     window.addEventListener("storage", storage);
     const unsubscribe = ctx.relay.subscribe(load);
+    const stop = ctx.communityReader.subscribe(load);
     load();
     return () => {
       disposed = true;
       unsubscribe();
+      stop();
       window.removeEventListener("storage", storage);
       reads.forEach(close => close());
       listeners.clear();
       style.remove();
     };
   });
+
+  function Settings() {
+    const { viewer, global } = React.useSyncExternalStore(subscribe, () => snapshot);
+    const [failed, fail] = React.useState();
+    const name = React.useId();
+    if (!viewer) return null;
+    const options = [
+      { value: "community", label: "Per-community" },
+      { value: "global", label: "Global", description:
+        "Show all joined communities, including in Personal space. Agents can list to-do titles, links and completion status across communities, even for private channels they can’t read." },
+    ];
+    const value = global ? "global" : "community";
+    function change(scope) {
+      if (viewer !== currentViewer()) return;
+      try { localStorage.setItem(settingsKey(viewer), JSON.stringify({ scope })); }
+      catch { return fail(viewer); }
+      fail(undefined);
+      load();
+    }
+    return h("div", null,
+      ui.RadioGroup ? h(ui.RadioGroup, { "aria-label": "To-do list scope", variant: "row", options, value, onValueChange: change })
+        : h("fieldset", null, h("legend", null, "To-do list scope"),
+          options.map(option => h("div", { key: option.value },
+            h("label", null, h("input", { type: "radio", name, checked: value === option.value,
+              "aria-describedby": option.description && name + "-" + option.value, onChange: () => change(option.value) }), option.label),
+            option.description && h("p", { id: name + "-" + option.value }, option.description)))),
+      failed === viewer && h("p", { role: "alert" }, "Couldn’t save the setting."));
+  }
+
+  ctx.settingsCards.register({ id: "todo-list", title: "To-Do List", group: "App", component: Settings });
 
   ctx.agents.addInstructions({
     id: "todo-list",
@@ -195,13 +286,19 @@ export function apply(ctx) {
     });
   }
 
-  tool("todo_list_list", "List your owner's to-do items in channels you can read: title, message link and whether each is completed.",
-    {}, ({ items, session, client }) => ({
-      items: items.filter(item => {
+  tool("todo_list_list", "List your owner's to-dos in readable channels, or across joined communities if Global is enabled.",
+    {}, ({ items, session, client }) => {
+      if (isGlobal(client.owner)) {
+        let all;
+        try { all = globalItems(client.owner); }
+        catch { throw Error("Can't read the to-do list on this device."); }
+        return { items: all.map(item => ({ ...summary(item), community: item.community })) };
+      }
+      return { items: items.filter(item => {
         try { checkChannel(session, item.channelId, client); return true; }
         catch { return false; }
-      }).map(summary),
-    }));
+      }).map(summary) };
+    });
 
   tool("todo_list_add", "Add a review request to your owner's to-do list: a short title and a message in this conversation's channel.", {
     title: { type: "string", minLength: 1, maxLength: 60, description: "One line, at most 60 characters, naming what to review." },
@@ -297,31 +394,41 @@ export function apply(ctx) {
     icon: () => h("svg", { width: "1rem", height: "1rem", viewBox: "0 0 24 24", fill: "none",
       stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round",
       "aria-hidden": true, focusable: "false" }, h("path", { d: "M3 6l2 2 4-4M13 6h8M3 16l2 2 4-4M13 16h8M17 12v8" })),
-    matches: (message, session) => available(message, session) && !openItem(snapshot.items, message.channelId, message.id),
+    matches: (message, session) => available(message, session) && !openItem(snapshot.items, message.channelId, message.id, state.origin),
   });
 
-  function Row({ item, owner, change }) {
+  function canUse(item, viewer, owner) {
+    if (!item.origin) return !!owner && owner === current();
+    return viewer === currentViewer() && isGlobal(viewer) && communities(viewer).has(item.origin);
+  }
+
+  function rowId(item) {
+    return item.origin ? item.origin + "/" + item.id : item.id;
+  }
+
+  function Row({ item, viewer, owner, change }) {
     const [failed, fail] = React.useState(false);
     const { title, completed, channelId, messageId, threadRootId } = item;
     async function open(event) {
       event.preventDefault();
-      if (current() !== owner) return;
+      if (!canUse(item, viewer, owner)) return;
       fail(false);
       try {
         const result = await ctx.navigation.open({
-          version: 1, kind: "conversation", scope: { viewer: owner.viewer, communityOrigin: owner.origin },
+          version: 1, kind: "conversation", scope: { viewer, communityOrigin: item.origin ?? owner.origin },
           channelId, messageId, ...(threadRootId && { threadRootId }),
         });
         if (result.status !== "failed") return;
       } catch {}
       fail(true);
     }
-    return h("li", { "data-id": item.id },
+    return h("li", { "data-id": rowId(item) },
       h("label", null, h("input", { type: "checkbox", checked: completed, "aria-label": "Done: " + title,
         onChange: e => change(item, e.target.checked) })),
       h("div", null,
         h("a", { className: "btl-link", href: summary(item).link, onClick: open, dir: "auto",
           style: { textDecoration: completed ? "line-through" : undefined } }, title),
+        item.community && h("small", { dir: "auto" }, item.community),
         failed && h("div", { role: "alert" }, "Couldn’t open this message.")),
       button("Remove", () => change(item), "Remove: " + title));
   }
@@ -336,19 +443,19 @@ export function apply(ctx) {
   }
 
   function Page() {
-    const { items, error, owner } = React.useSyncExternalStore(subscribe, () => snapshot);
+    const { items, error, owner, viewer, global } = React.useSyncExternalStore(subscribe, () => snapshot);
     const heading = React.useRef(), focus = React.useRef();
-    const settling = React.useMemo(() => new Map(), [owner]);
+    const settling = React.useMemo(() => new Map(), [owner, viewer, global]);
     const [, redraw] = React.useReducer(n => n + 1, 0);
-    const open = items?.filter(i => !i.completed || settling.has(i.id));
-    const done = items?.filter(i => i.completed && !settling.has(i.id));
+    const open = items?.filter(i => !i.completed || settling.has(rowId(i)));
+    const done = items?.filter(i => i.completed && !settling.has(rowId(i)));
     function cancel(id) {
       clearTimeout(settling.get(id));
       settling.delete(id);
     }
     React.useLayoutEffect(() => () => settling.forEach((_, id) => cancel(id)), [settling]);
     React.useLayoutEffect(() => {
-      settling.forEach((_, id) => { if (!items?.some(i => i.id === id && i.completed)) cancel(id); });
+      settling.forEach((_, id) => { if (!items?.some(i => rowId(i) === id && i.completed)) cancel(id); });
       const target = focus.current;
       if (target === undefined) return;
       focus.current = undefined;
@@ -363,34 +470,36 @@ export function apply(ctx) {
       if (heading.current.parentElement.querySelector(row)?.contains(active)) focus.current = row + " " + active.tagName;
     }
     function change(item, completed) {
-      if (owner !== current()) return;
+      if (!canUse(item, viewer, owner)) return;
+      const targetKey = storeKey(viewer, item.origin ?? owner.origin);
+      const id = rowId(item);
       let latest;
-      try { latest = read(key); }
+      try { latest = read(targetKey); }
       catch { load(); return; }
       const index = latest.findIndex(i => i.id === item.id);
       if (index < 0) return load();
-      cancel(item.id);
-      if (completed === false) follow(item.id);
+      cancel(id);
+      if (completed === false) follow(id);
       if (completed === undefined) {
         latest.splice(index, 1);
         focus.current = [...open, ...done].indexOf(item);
       } else latest[index].completed = completed;
-      if (completed) settling.set(item.id, setTimeout(() => {
-        follow(item.id);
-        settling.delete(item.id);
+      if (completed) settling.set(id, setTimeout(() => {
+        follow(id);
+        settling.delete(id);
         redraw();
       }, 800));
-      try { save(latest); }
+      try { save(latest, targetKey); }
       catch {
-        cancel(item.id);
+        cancel(id);
         focus.current = undefined;
-        return publish({ error: "Couldn’t save the to-do list on this device." });
+        return publish({ viewer, global, error: "Couldn’t save the to-do list on this device." });
       }
     }
 
     function list(rows, label, className) {
       return rows.length > 0 && h("ul", { className, "aria-label": label },
-        rows.map(item => h(Row, { key: item.id, item, owner, change })));
+        rows.map(item => h(Row, { key: rowId(item), item, viewer, owner, change })));
     }
     let body;
     if (error) body = h("div", { role: "alert" }, error, button("Retry", load));
@@ -429,6 +538,7 @@ function styles() {
   gap:8px; padding:12px 8px; font-size:15px; line-height:22px; overflow-wrap:anywhere }
 .btl li + li { border-top:1px solid var(--border-standard,GrayText) }
 .btl li:hover { background:var(--fill-subtle,transparent) }
+.btl li small { display:block; color:var(--text-subtle,GrayText) }
 .btl .btl-link { display:block; color:inherit; text-decoration:none }
 .btl .btl-link::after { content:""; position:absolute; inset:0 }
 .btl li > label,.btl li > :last-child { position:relative; z-index:1 }

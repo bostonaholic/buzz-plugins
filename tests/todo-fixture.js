@@ -29,6 +29,9 @@ function emptyCommunity(origin) {
 }
 const other = emptyCommunity("https://example.net"), third = emptyCommunity("https://example.com");
 const communities = [relay, other, third], communityListeners = new Set();
+const joined = communities.map(({ origin }, index) => ({ id: origin, name: ["Studio", "Field", "Club"][index] }));
+const memberships = [...joined];
+const settings = [];
 let selected = relay;
 function selectCommunity(next) {
   selected = next;
@@ -41,6 +44,12 @@ const context = { channel: room };
 const actions = [];
 const h = react.createElement;
 const hostUI = {
+  RadioGroup({ options, value, onValueChange, "aria-label": label }) {
+    return h("div", { role: "radiogroup", "aria-label": label },
+      options.map(option => h("label", { key: option.value },
+        h("input", { type: "radio", checked: option.value === value, onChange: () => onValueChange(option.value) }),
+        option.label, option.description)));
+  },
   Dialog({ open, onOpenChange, title, size, actions, children }) {
     return open && h("div", { role: "dialog", "aria-label": title, "data-size": size,
       onKeyDown: e => { if (e.key === "Escape") onOpenChange(false); },
@@ -53,7 +62,11 @@ const hostUI = {
   Button: ({ variant, type, form, onClick, children, "aria-label": label }) =>
     h("button", { "data-variant": variant, type, form, onClick, "aria-label": label }, children),
 };
-let root, badgeRoot, actionRoot;
+let root, badgeRoot, actionRoot, settingsRoot;
+function showSettings() {
+  settingsRoot = createRoot(document.body.appendChild(document.createElement("aside")));
+  flushSync(() => settingsRoot.render(h(settings[0].component)));
+}
 function showAction(message, session = relay.session) {
   const [action] = actions;
   if (!action.matches(message, session)) throw Error("Unavailable action");
@@ -64,14 +77,15 @@ const ctx = {
   react, reflect: { get: () => undefined },
   effect: start => cleanups.push(start()),
   communityReader: {
-    snapshot: () => ({ viewer: relay.viewer, selected: selected?.origin ?? null,
-      memberships: communities.map(({ origin }) => ({ id: origin })) }),
+    snapshot: () => ({ status: "ready", viewer: relay.viewer, selected: selected?.origin ?? null, memberships }),
     subscribe(fn) { communityListeners.add(fn); return () => communityListeners.delete(fn); },
     retained({ viewer, communityOrigin }) {
-      if (viewer === relay.viewer) return communities.find(c => c.origin === communityOrigin);
+      if (viewer === relay.viewer) return communities.find((c, index) =>
+        memberships.includes(joined[index]) && (c.origin === communityOrigin || joined[index].id === communityOrigin));
     },
   },
   relay: { snapshot: () => selected ?? { status: "disconnected" }, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } },
+  settingsCards: { register(card) { settings.push(card); } },
   conversation: { registerMessageAction(action) { actions.push(action); } },
   pages: { register(page) {
     pages.push(page);
@@ -89,6 +103,9 @@ const ctx = {
   },
 };
 function unload() {
+  settingsRoot?.unmount();
+  settingsRoot = undefined;
+  settings.length = 0;
   actionRoot?.unmount();
   actionRoot = undefined;
   actions.length = 0;
@@ -99,7 +116,7 @@ function unload() {
   pages.length = instructions.length = 0;
 }
 Object.assign(window, {
-  other, third, selectCommunity,
+  other, third, selectCommunity, communityListeners, memberships, settings, showSettings,
   actions, showAction, hostUI, flushSync, ctx, client, context, relay, listeners, messages, channels, register, first, second, room, tools, pages,
   opened, instructions, unload, views: 0, notifyRelay: () => listeners.forEach(fn => fn()),
   add: async (title = "Review proof", message_id = first) =>

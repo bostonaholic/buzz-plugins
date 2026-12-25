@@ -17,13 +17,22 @@ Only you can complete or remove items.
 Your local agents use `todo_list_add` with a single-line title of up to
 60 characters and the ID of a message in their current channel.
 An open request for the same message keeps its original title.
-`todo_list_list` returns titles, links and completion status for channels
-the agent can read. Both tools use the agent’s community, even when you’re
-viewing another community or Personal space. Your account must be connected
-to the agent’s community.
+Agents always add to their own community, even while you view another
+community or Personal space. Your account must be connected to the agent’s
+community. Someone in a shared channel can prompt your agent to add a
+request. Treat titles as untrusted text.
 
-Someone in a shared channel can prompt your agent
-to add a request. Treat titles as untrusted text.
+Choose a scope in **Settings → To-Do List** for your account on this device.
+Switching modes leaves every item in its original community.
+
+- **Per-community** (default) shows the selected community’s list and badge.
+  `todo_list_list` returns only items in channels the agent can read in its
+  own community.
+- **Global** combines all joined communities in one list and badge, including
+  in Personal space. Each item shows its community and opens there.
+  Your agents can list titles, message links, community names and
+  completion status across communities, including items from private channels
+  they can’t read.
 
 Buzz stores up to 500 items in local storage per account and community
 on this device. Titles, IDs, creation times and completion state persist

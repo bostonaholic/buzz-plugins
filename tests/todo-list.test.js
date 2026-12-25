@@ -227,6 +227,232 @@ test("background tools check private channel access in the agent community", asy
   assert.deepEqual(await p.evaluate(() => [views, localStorage.length]), [0, 0]);
 });
 
+test("Global combines joined lists in Personal space and preserves each store on toggle", async t => {
+  const p = await pageFor(t);
+  assert.deepEqual(await p.evaluate(async () => {
+    await add("Studio task");
+    selectCommunity(other);
+    showSettings();
+    return settings.map(({ id, title, group }) => [id, title, group]);
+  }), [["todo-list", "To-Do List", "App"]]);
+  const local = p.getByRole("radio", { name: "Per-community" });
+  assert.equal(await local.isChecked(), true);
+  await p.getByRole("radio", { name: "Global" }).check();
+  await p.getByText("Studio task").waitFor();
+  await p.evaluate(() => showAction({ ...messages.get(first).target, content: "Field task" }, other.session));
+  await p.getByRole("button", { name: "Add", exact: true }).click();
+  assert.equal(await p.evaluate(() => actions[0].matches(messages.get(first).target, other.session)), false);
+  await p.evaluate(() => selectCommunity(null));
+  assert.deepEqual(await p.getByRole("link").allTextContents(), ["Field task", "Studio task"]);
+  assert.deepEqual(await p.locator("li small").allTextContents(), ["Field", "Studio"]);
+  assert.equal(await p.locator("nav").textContent(), "2");
+  assert.deepEqual(await p.evaluate(async () => (await list()).map(i => [i.community, i.title, i.completed])),
+    [["Field", "Field task", false], ["Studio", "Studio task", false]]);
+  await p.getByRole("link", { name: "Field task" }).click();
+  assert.deepEqual(await p.evaluate(() => opened[0].scope), { viewer: "owner", communityOrigin: "https://example.net" });
+  await p.getByRole("checkbox", { name: "Done: Field task" }).check();
+  assert.equal(await p.locator("nav").textContent(), "1");
+  const original = await p.evaluate(() => {
+    window.buckets = () => [relay, other].map(c =>
+      localStorage.getItem("bostonaholic.todo-list.store.v1:" + JSON.stringify([c.viewer, c.origin])));
+    return buckets();
+  });
+  assert.deepEqual(original.map(raw => JSON.parse(raw).items[0].completed), [false, true]);
+  await local.check();
+  assert.equal(await p.locator("nav").textContent(), "");
+  assert.deepEqual(await p.evaluate(async () => (await list()).map(i => i.title)), ["Studio task"]);
+  await p.evaluate(() => selectCommunity(other));
+  await p.getByRole("link", { name: "Field task" }).waitFor();
+  assert.deepEqual(await p.getByRole("link").allTextContents(), ["Field task"]);
+  assert.deepEqual(await p.evaluate(() => buckets()), original);
+  await p.getByRole("radio", { name: "Global" }).check();
+  await p.getByRole("checkbox", { name: "Done: Field task" }).uncheck();
+  assert.equal(await p.locator("nav").textContent(), "2");
+  await p.getByRole("button", { name: "Remove: Studio task" }).click();
+  assert.deepEqual(await p.evaluate(() => buckets().map(raw => JSON.parse(raw).items.map(i => i.title))),
+    [[], ["Field task"]]);
+  assert.deepEqual(await p.evaluate(() => {
+    selectCommunity(null);
+    memberships.splice(1, 1);
+    return list();
+  }), []);
+});
+
+test("Global updates on background adds, storage events, membership and account changes", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => {
+    selectCommunity(other);
+    memberships[0].id = "wss://" + location.hostname.toUpperCase() + "./";
+    memberships.push({ id: relay.origin, name: "Studio" });
+    showSettings();
+  });
+  await p.getByRole("radio", { name: "Global" }).check();
+  const added = await p.evaluate(() => add());
+  await p.getByRole("link", { name: added.title }).waitFor();
+  assert.equal(await p.locator("nav").textContent(), "1");
+  await p.evaluate(() => {
+    selectCommunity(null);
+    memberships.pop();
+    communityListeners.forEach(fn => fn());
+    return add("Second", second);
+  });
+  await p.getByRole("link", { name: "Second" }).waitFor();
+  assert.equal(await p.locator("nav").textContent(), "2");
+  assert.equal(await p.evaluate(async () => (await list())[1].link), added.link);
+  await p.evaluate(() => {
+    const key = "bostonaholic.todo-list.store.v1:" + JSON.stringify([relay.viewer, relay.origin]);
+    const data = JSON.parse(localStorage.getItem(key));
+    data.items[0].title = "Other window";
+    localStorage.setItem(key, JSON.stringify(data));
+    dispatchEvent(new StorageEvent("storage", { key }));
+  });
+  await p.getByRole("link", { name: "Other window" }).waitFor();
+  await p.evaluate(() => {
+    memberships.shift();
+    communityListeners.forEach(fn => fn());
+  });
+  await p.getByText("No to-dos yet").waitFor();
+  await assert.rejects(p.evaluate(() => list()), /connected community/);
+  await assert.rejects(p.evaluate(() => add()), /connected community/);
+  await p.evaluate(() => { relay.viewer = "another"; communityListeners.forEach(fn => fn()); });
+  assert.equal(await p.getByRole("radio", { name: "Per-community" }).isChecked(), true);
+  assert.equal(await p.evaluate(() => { unload(); return communityListeners.size; }), 0);
+});
+
+test("Global survives reload with host controls and rechecks membership before editing", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(async () => {
+    await add();
+    unload();
+    ctx.reflect.get = name => name === "ui" ? hostUI : undefined;
+    load();
+    showSettings();
+  });
+  const scope = p.getByRole("radiogroup", { name: "To-do list scope" });
+  assert.match(await scope.innerText(), /private channels/);
+  await scope.getByRole("radio", { name: /Global/ }).check();
+  await p.evaluate(() => {
+    unload();
+    selectCommunity(null);
+    memberships[0].id = "studio";
+    load();
+    showSettings();
+  });
+  assert.equal(await scope.getByRole("radio", { name: /Global/ }).isChecked(), true);
+  await p.getByText("Review proof").waitFor();
+  assert.equal(await p.evaluate(() => {
+    const key = "bostonaholic.todo-list.store.v1:" + JSON.stringify([relay.viewer, relay.origin]);
+    memberships.shift();
+    document.querySelector("li button").click();
+    document.querySelector("li a").click();
+    return !opened.length && JSON.parse(localStorage.getItem(key)).items.length === 1;
+  }), true);
+});
+
+test("Global drops a removed community even while its selected relay is ready", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => {
+    selectCommunity(other);
+    showSettings();
+    showAction({ ...messages.get(first).target, content: "Field task" }, other.session);
+  });
+  await p.getByRole("button", { name: "Add", exact: true }).click();
+  await p.getByRole("radio", { name: "Global" }).check();
+  await p.locator("li small").waitFor();
+  assert.deepEqual(await p.evaluate(async () => {
+    const key = "bostonaholic.todo-list.store.v1:" + JSON.stringify([other.viewer, other.origin]);
+    const original = localStorage.getItem(key);
+    memberships.splice(1, 1);
+    const items = await list();
+    document.querySelector("li a").click();
+    document.querySelector("li button").click();
+    communityListeners.forEach(fn => fn());
+    return [ctx.relay.snapshot().status, items, opened.length, localStorage.getItem(key) === original,
+      actions[0].matches(messages.get(second).target, other.session)];
+  }), ["ready", [], 0, true, false]);
+  await p.getByText("No to-dos yet").waitFor();
+  assert.equal(await p.locator("nav").textContent(), "");
+  assert.deepEqual(await p.evaluate(() => {
+    other.origin = "relay-author";
+    notifyRelay();
+    return list();
+  }), []);
+  await p.getByRole("radio", { name: "Per-community" }).check();
+  assert.equal(await p.getByRole("link").count(), 0);
+});
+
+test("a loading community reader blocks the page, setting and tools even with a viewer", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(async () => { await add(); showSettings(); });
+  await p.getByRole("radio", { name: "Global" }).check();
+  await p.getByRole("link").waitFor();
+  await p.evaluate(() => {
+    const snapshot = ctx.communityReader.snapshot();
+    ctx.communityReader.snapshot = () => ({ ...snapshot, status: "loading" });
+    communityListeners.forEach(fn => fn());
+  });
+  await p.getByRole("status").waitFor();
+  assert.equal(await p.getByRole("radio").count(), 0);
+  assert.equal(await p.getByRole("link").count(), 0);
+  assert.equal(await p.locator("nav").textContent(), "");
+  await assert.rejects(p.evaluate(() => list()), /connected community/);
+  await assert.rejects(p.evaluate(() => add("Blocked", second)), /connected community/);
+});
+
+test("stale settings cannot opt the previous viewer into Global before notification", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => { showSettings(); relay.viewer = "another"; });
+  const global = p.getByRole("radio", { name: "Global" });
+  assert.match(await global.evaluate(el => document.getElementById(el.getAttribute("aria-describedby")).textContent),
+    /private channels/);
+  await global.click();
+  assert.equal(await p.evaluate(() => localStorage.length), 0);
+});
+
+test("stale Global rows cannot open or change items after opt-out before the storage event", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(async () => { await add(); selectCommunity(other); showSettings(); });
+  await p.getByRole("radio", { name: "Global" }).check();
+  await p.getByRole("link").waitFor();
+  assert.deepEqual(await p.evaluate(() => {
+    const key = "bostonaholic.todo-list.store.v1:" + JSON.stringify([relay.viewer, relay.origin]);
+    const original = localStorage.getItem(key);
+    localStorage.setItem("bostonaholic.todo-list.settings.v1:" + JSON.stringify(relay.viewer),
+      JSON.stringify({ scope: "community" }));
+    document.querySelector("li a").click();
+    document.querySelector("li button").click();
+    return [opened.length, localStorage.getItem(key) === original];
+  }), [0, true]);
+});
+
+test("Global checks the invoking channel and malformed or failed settings stay private", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(async () => {
+    await add();
+    selectCommunity(other);
+    showSettings();
+    window.pref = "bostonaholic.todo-list.settings.v1:" + JSON.stringify(client.owner);
+    window.setPref = value => {
+      localStorage.setItem(pref, value);
+      dispatchEvent(new StorageEvent("storage", { key: pref }));
+    };
+    setPref(JSON.stringify({ scope: "global" }));
+    channels.get(room).members = ["owner"];
+  });
+  await p.getByText("Review proof").waitFor();
+  await assert.rejects(p.evaluate(() => list()), /need access/);
+  await assert.rejects(p.evaluate(() => add("Denied", second)), /need access/);
+  for (const raw of ["{", "null", '{"scope":"invalid"}', '{"scope":"global","unknown":true}']) {
+    await p.evaluate(value => setPref(value), raw);
+    await p.getByText("No to-dos yet").waitFor();
+    assert.equal(await p.getByRole("radio", { name: "Per-community" }).isChecked(), true);
+  }
+  await p.evaluate(() => { Storage.prototype.setItem = () => { throw Error("full"); }; });
+  await p.getByRole("radio", { name: "Global" }).click();
+  await p.getByRole("alert").waitFor();
+  assert.equal(await p.getByRole("radio", { name: "Per-community" }).isChecked(), true);
+});
+
 test("dedupe open items only", async t => {
   const p = await pageFor(t);
   await p.evaluate(() => add());
