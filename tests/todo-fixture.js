@@ -23,6 +23,18 @@ const relay = {
     },
   },
 };
+function emptyCommunity(origin) {
+  return { viewer: "owner", origin, status: "ready", scope: origin + ":owner",
+    session: { channels: { list: () => ({ channels: [] }) } } };
+}
+const other = emptyCommunity("https://example.net"), third = emptyCommunity("https://example.com");
+const communities = [relay, other, third], communityListeners = new Set();
+let selected = relay;
+function selectCommunity(next) {
+  selected = next;
+  communityListeners.forEach(fn => fn());
+  listeners.forEach(fn => fn());
+}
 const client = { owner: relay.viewer, communityOrigin: relay.origin, pubkey: "agent",
   effectiveEdit: async id => messages.get(id).event };
 const context = { channel: room };
@@ -51,7 +63,15 @@ function showAction(message, session = relay.session) {
 const ctx = {
   react, reflect: { get: () => undefined },
   effect: start => cleanups.push(start()),
-  relay: { snapshot: () => relay, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } },
+  communityReader: {
+    snapshot: () => ({ viewer: relay.viewer, selected: selected?.origin ?? null,
+      memberships: communities.map(({ origin }) => ({ id: origin })) }),
+    subscribe(fn) { communityListeners.add(fn); return () => communityListeners.delete(fn); },
+    retained({ viewer, communityOrigin }) {
+      if (viewer === relay.viewer) return communities.find(c => c.origin === communityOrigin);
+    },
+  },
+  relay: { snapshot: () => selected ?? { status: "disconnected" }, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } },
   conversation: { registerMessageAction(action) { actions.push(action); } },
   pages: { register(page) {
     pages.push(page);
@@ -79,6 +99,7 @@ function unload() {
   pages.length = instructions.length = 0;
 }
 Object.assign(window, {
+  other, third, selectCommunity,
   actions, showAction, hostUI, flushSync, ctx, client, context, relay, listeners, messages, channels, register, first, second, room, tools, pages,
   opened, instructions, unload, views: 0, notifyRelay: () => listeners.forEach(fn => fn()),
   add: async (title = "Review proof", message_id = first) =>

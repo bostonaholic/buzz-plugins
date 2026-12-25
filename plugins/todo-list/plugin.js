@@ -1,4 +1,4 @@
-export const inject = ["react", "pages", "navigation", "relay", "agents", "conversation"];
+export const inject = ["react", "pages", "navigation", "relay", "communityReader", "agents", "conversation"];
 
 function shortTitle(value) {
   const title = typeof value === "string" && value.trim();
@@ -20,6 +20,10 @@ function validItem(item) {
     eventId(item.messageId) && (item.threadRootId === undefined ||
       (eventId(item.threadRootId) && item.threadRootId !== item.messageId)) &&
     typeof item.completed === "boolean" && Number.isSafeInteger(item.createdAt);
+}
+
+function storeKey(viewer, origin) {
+  return "bostonaholic.todo-list.store.v1:" + JSON.stringify([viewer, origin]);
 }
 
 function read(key) {
@@ -98,6 +102,17 @@ export function apply(ctx) {
       return state;
   }
 
+  function target(client) {
+    const { pubkey, owner, communityOrigin } = client;
+    if (disposed || pubkey === owner ||
+        ![pubkey, owner, communityOrigin].every(value => typeof value === "string" && value.trim())) return;
+    let now;
+    try { now = ctx.communityReader.retained({ viewer: owner, communityOrigin }); }
+    catch { return; }
+    if (now?.status === "ready" && now.scope && now.viewer === owner && now.origin === communityOrigin && now.session)
+      return { ...now };
+  }
+
   function publish(value) {
     snapshot = { ...value, owner: state };
     listeners.forEach(listener => listener());
@@ -106,18 +121,17 @@ export function apply(ctx) {
   function load() {
     if (disposed) return;
     if (!current()) {
-      reads.forEach(close => close());
       const now = ctx.relay.snapshot();
       state = now.status === "ready" && now.scope && now.viewer && now.origin ? { ...now } : undefined;
-      key = state && "bostonaholic.todo-list.store.v1:" + JSON.stringify([state.viewer, state.origin]);
+      key = state && storeKey(state.viewer, state.origin);
     }
     try { publish({ items: key && read(key) }); }
     catch { publish({ error: "Can't read the to-do list on this device." }); }
   }
 
-  function save(items) {
-    localStorage.setItem(key, JSON.stringify({ version: 1, items }));
-    load();
+  function save(items, targetKey = key) {
+    localStorage.setItem(targetKey, JSON.stringify({ version: 1, items }));
+    if (targetKey === key) load();
   }
 
   function subscribe(listener) {
@@ -162,19 +176,21 @@ export function apply(ctx) {
             Object.keys(args).length !== required.length || required.some(k => !Object.hasOwn(args, k)) ||
             (properties.message_id && !eventId(args.message_id))) throw Error("Invalid to-do arguments.");
         const title = properties.title && shortTitle(args.title);
-        const owner = current();
+        const owner = target(client);
+        const targetKey = owner && storeKey(owner.viewer, owner.origin);
         function guard() {
           client.signal?.throwIfAborted();
-          if (!owner || current() !== owner || !client.pubkey || client.pubkey === client.owner ||
-              client.owner !== owner.viewer || client.communityOrigin !== owner.origin)
-            throw Error("To-dos require your owner’s active community.");
+          const now = target(client);
+          if (!owner || !now || now.scope !== owner.scope || now.origin !== owner.origin ||
+              now.viewer !== owner.viewer || now.session !== owner.session)
+            throw Error("To-dos require a connected community for your owner.");
           checkChannel(owner.session, channelId, client);
-          try { return read(key); }
+          try { return read(targetKey); }
           catch { throw Error("Can't read the to-do list on this device."); }
         }
         const items = guard();
         return JSON.stringify(await run({ client, channelId, title, messageId: args.message_id,
-          guard, items, session: owner.session }));
+          guard, items, targetKey, session: owner.session }));
       },
     });
   }
@@ -190,7 +206,7 @@ export function apply(ctx) {
   tool("todo_list_add", "Add a review request to your owner's to-do list: a short title and a message in this conversation's channel.", {
     title: { type: "string", minLength: 1, maxLength: 60, description: "One line, at most 60 characters, naming what to review." },
     message_id: { type: "string", pattern: "^[0-9a-f]{64}$", description: "Event ID of the message that holds what to review. It must be in this conversation's channel." },
-  }, async ({ client, channelId, messageId, title, session, guard }) => {
+  }, async ({ client, channelId, messageId, title, session, guard, targetKey }) => {
     if (!client.effectiveEdit) throw Error("Buzz cannot verify this message.");
     const thread = session.thread(channelId, messageId, { exact: true });
     function close() {
@@ -210,7 +226,7 @@ export function apply(ctx) {
       guard();
       if (checkedTarget(thread, event, channelId, messageId).threadRootId !== threadRootId)
         throw Error("Message changed.");
-      save([item, ...items]);
+      save([item, ...items], targetKey);
       return { status: "added", ...summary(item) };
     } finally { close(); }
   });

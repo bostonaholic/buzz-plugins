@@ -93,9 +93,12 @@ test("context, identity, membership and recheck after refresh", async t => {
   const p = await pageFor(t);
   for (const [patch, error] of [
     [{ context: {} }, /Ask in a Buzz channel or thread/],
-    [{ client: { owner: "other" }, channel: { members: ["owner", "agent", "other"] } }, /active community/],
-    [{ client: { communityOrigin: "other" } }, /active community/],
-    [{ client: { pubkey: "owner" } }, /active community/],
+    [{ client: { owner: "other" }, channel: { members: ["owner", "agent", "other"] } }, /connected community/],
+    [{ client: { communityOrigin: "other" } }, /connected community/],
+    [{ client: { pubkey: "owner" } }, /connected community/],
+    [{ client: { pubkey: " " } }, /connected community/],
+    [{ client: { owner: "" } }, /connected community/],
+    [{ client: { communityOrigin: "" } }, /connected community/],
     [{ channel: { cached: true } }, /Channel access is unconfirmed/],
     [{ channel: { members: ["owner"] } }, /need access to the channel/],
     [{ channel: { viewerMembership: { pubkey: "owner", joined: false } } }, /need access to the channel/],
@@ -118,8 +121,110 @@ test("context, identity, membership and recheck after refresh", async t => {
     const pending = add();
     relay.viewer = "other";
     return pending;
-  }), /active community/);
+  }), /connected community/);
   assert.equal(await p.evaluate(() => localStorage.length), 0);
+});
+
+test("background agent tools leave the selected list and badge alone until switching", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => {
+    selectCommunity(other);
+    showAction({ ...messages.get(first).target, content: "Selected" }, other.session);
+  });
+  await p.getByRole("button", { name: "Add", exact: true }).click();
+  await p.getByRole("link", { name: "Selected" }).waitFor();
+  const result = await p.evaluate(async () => {
+    const key = "bostonaholic.todo-list.store.v1:" + JSON.stringify([other.viewer, other.origin]);
+    const original = localStorage.getItem(key);
+    let updates = 0;
+    const stop = actions[0].subscribe(() => updates++);
+    const before = await list();
+    const results = await Promise.all([add("Background"), add("Notes", second)]);
+    const titles = (await list()).map(item => item.title).sort();
+    stop();
+    return [before, results.map(item => item.status), titles, updates, localStorage.length, localStorage.getItem(key) === original];
+  });
+  assert.deepEqual(result, [[], ["added", "added"], ["Background", "Notes"], 0, 2, true]);
+  assert.deepEqual(await p.getByRole("link").allTextContents(), ["Selected"]);
+  assert.equal(await p.locator("nav").textContent(), "1");
+  await p.evaluate(() => selectCommunity(relay));
+  await p.getByRole("link", { name: "Background" }).waitFor();
+  assert.deepEqual((await p.getByRole("link").allTextContents()).sort(), ["Background", "Notes"]);
+  assert.equal(await p.locator("nav").textContent(), "2");
+});
+
+test("agent tools work from Personal space and show the badge on return", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => selectCommunity(null));
+  assert.deepEqual(await p.evaluate(async () => {
+    await add();
+    return (await list()).map(item => item.title);
+  }), ["Review proof"]);
+  assert.equal(await p.locator("nav").innerHTML(), "");
+  assert.equal(await p.getByRole("link").count(), 0);
+  await p.evaluate(() => selectCommunity(relay));
+  await p.getByRole("link", { name: "Review proof" }).waitFor();
+  assert.equal(await p.locator("nav").textContent(), "1");
+});
+
+test("switching between other communities keeps a background message read open", async t => {
+  const p = await pageFor(t);
+  const result = await p.evaluate(async () => {
+    selectCommunity(other);
+    window.refreshGate = Promise.withResolvers();
+    const pending = add();
+    selectCommunity(third);
+    const during = views;
+    refreshGate.resolve();
+    return [during, (await pending).status, views, (await list()).map(item => item.title)];
+  });
+  assert.deepEqual(result, [1, "added", 0, ["Review proof"]]);
+  assert.equal(await p.locator("nav").innerHTML(), "");
+  await p.getByText("No to-dos yet").waitFor();
+});
+
+test("background adds reject a replaced or disconnected session after refresh", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => selectCommunity(other));
+  for (const field of ["session", "scope", "status"]) {
+    await assert.rejects(p.evaluate(key => {
+      const original = relay[key];
+      const pending = add();
+      relay[key] = key === "session" ? { ...relay.session } : "disconnected";
+      return pending.finally(() => { relay[key] = original; });
+    }, field), /connected community/);
+    assert.deepEqual(await p.evaluate(() => [views, localStorage.length]), [0, 0]);
+  }
+});
+
+test("both tools reject missing, denied or mismatched retained sessions even when selected", async t => {
+  const p = await pageFor(t);
+  for (const patch of [null, "denied", { status: "connecting", cached: true }, { scope: "" },
+    { session: null }, { viewer: "other" }, { origin: "https://example.net" }]) {
+    await p.evaluate(value => {
+      ctx.communityReader.retained = () => {
+        if (value === "denied") throw Error("Denied origin");
+        return value ? { ...relay, ...value } : undefined;
+      };
+    }, patch);
+    await assert.rejects(p.evaluate(() => list()), /connected community/);
+    await assert.rejects(p.evaluate(() => add()), /connected community/);
+  }
+  assert.deepEqual(await p.evaluate(() => [views, localStorage.length]), [0, 0]);
+});
+
+test("background tools check private channel access in the agent community", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => {
+    other.session.channels = { get: id => ({ id, visibility: "public" }) };
+    selectCommunity(other);
+  });
+  for (const [patch, error] of [[{ pending: true }, /unconfirmed/], [{ members: ["owner"] }, /need access/]]) {
+    await p.evaluate(value => { register(room, first); Object.assign(channels.get(room), value); }, patch);
+    await assert.rejects(p.evaluate(() => list()), error);
+    await assert.rejects(p.evaluate(() => add()), error);
+  }
+  assert.deepEqual(await p.evaluate(() => [views, localStorage.length]), [0, 0]);
 });
 
 test("dedupe open items only", async t => {
@@ -236,6 +341,7 @@ test("unload closes active views and invalidates retained tools, reload restores
   const p = await pageFor(t);
   await p.evaluate(async () => {
     await add();
+    selectCommunity(other);
     window.old = tools.todo_list_list;
     window.refreshGate = Promise.withResolvers();
     window.pending = add("Notes", second);
@@ -245,12 +351,12 @@ test("unload closes active views and invalidates retained tools, reload restores
   await assert.rejects(p.evaluate(() => {
     refreshGate.resolve();
     return pending;
-  }), /active community/);
+  }), /connected community/);
   assert.deepEqual(await p.evaluate(() => store().items.map(i => i.title)), ["Review proof"]);
   assert.deepEqual(await p.evaluate(() => [views, listeners.size, Object.keys(tools).length,
     instructions.length, document.querySelectorAll("style").length]), [0, 0, 0, 0, 0]);
-  await p.evaluate(() => load());
-  await assert.rejects(p.evaluate(() => old.call(client, context, {})), /active community/);
+  await p.evaluate(() => { selectCommunity(relay); load(); });
+  await assert.rejects(p.evaluate(() => old.call(client, context, {})), /connected community/);
   await p.getByText("Review proof").waitFor();
 });
 
@@ -321,6 +427,7 @@ test("abort releases the exact view immediately and prevents writes", async t =>
   const p = await pageFor(t);
   await p.evaluate(() => {
     window.refreshGate = Promise.withResolvers();
+    selectCommunity(other);
     window.controller = new AbortController();
     client.signal = controller.signal;
     window.pending = add();

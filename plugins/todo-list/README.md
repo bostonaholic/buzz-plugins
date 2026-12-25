@@ -16,10 +16,13 @@ Only you can complete or remove items.
 
 Your local agents use `todo_list_add` with a single-line title of up to
 60 characters and the ID of a message in their current channel.
-Agent tools run only while that community is active in Buzz.
 An open request for the same message keeps its original title.
 `todo_list_list` returns titles, links and completion status for channels
-the agent can read. Someone in a shared channel can prompt your agent
+the agent can read. Both tools use the agent’s community, even when you’re
+viewing another community or Personal space. Your account must be connected
+to the agent’s community.
+
+Someone in a shared channel can prompt your agent
 to add a request. Treat titles as untrusted text.
 
 Buzz stores up to 500 items in local storage per account and community
