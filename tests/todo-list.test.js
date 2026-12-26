@@ -685,13 +685,249 @@ test("stale owner actions cannot modify the previous account before relay notifi
   }), true);
 });
 
+// Fixed synthetic snapshots of ca367e5 and e8f6904/93c087a. Never generate these with the current writer.
+const studioKey = 'bostonaholic.todo-list.store.v1:["owner","https://example.org"]';
+const fieldKey = 'bostonaholic.todo-list.store.v1:["owner","https://example.net"]';
+const scopeKey = 'bostonaholic.todo-list.settings.v1:"owner"';
+const studioV1 = '{"version":1,"items":[{"id":"11111111-1111-4111-8111-111111111111","title":"Check proof","channelId":"studio","messageId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","completed":false,"createdAt":1700000000000,"threadRootId":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}]}';
+const fieldV1 = '{"version":1,"items":[{"id":"22222222-2222-4222-8222-222222222222","title":"Check layout","channelId":"studio","messageId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","completed":true,"createdAt":1700000001000}]}';
+
+async function upgrade(p, entries) {
+  await p.evaluate(values => {
+    unload();
+    for (const [key, raw] of Object.entries(values)) localStorage.setItem(key, raw);
+    load();
+  }, entries);
+}
+
+test("frozen v1 stores and Global settings survive disposal and reactivation without writes", async t => {
+  const p = await pageFor(t);
+  for (const global of [false, true]) {
+    const entries = { [studioKey]: studioV1 };
+    if (global) {
+      entries[fieldKey] = fieldV1;
+      entries[scopeKey] = '{"scope":"global"}';
+    }
+    await upgrade(p, entries);
+    assert.deepEqual(await p.evaluate(() => {
+      const methods = ["setItem", "removeItem", "clear"];
+      const writes = [];
+      const saved = methods.map(name => Storage.prototype[name]);
+      methods.forEach(name => { Storage.prototype[name] = () => writes.push(name); });
+      unload();
+      load();
+      methods.forEach((name, i) => { Storage.prototype[name] = saved[i]; });
+      return [writes, { ...localStorage }];
+    }), [[], entries]);
+    if (global) await expandDone(p);
+    assert.deepEqual(await p.getByRole("link").allTextContents(), global ? ["Check proof", "Check layout"] : ["Check proof"]);
+    assert.deepEqual(await p.evaluate(() => list()), [
+      ...(global ? [{ title: "Check layout", completed: true, community: "Field",
+        link: "buzz://message?" + new URLSearchParams({ channel: "studio" }) + "&id=" + "b".repeat(64) }] : []),
+      { title: "Check proof", completed: false, ...(global && { community: "Studio" }),
+        link: "buzz://message?" + new URLSearchParams({ channel: "studio" }) + "&id=" + "a".repeat(64) + "&thread=" + "c".repeat(64) },
+    ]);
+  }
+});
+
+test("v1 extras survive add, edit, toggle and remove but cannot supply host identity", async t => {
+  const p = await pageFor(t);
+  const data = JSON.parse(studioV1);
+  data.layout = { order: [1, null, "next"] };
+  const item = data.items[0];
+  Object.assign(item, { extra: true, flags: { review: false }, origin: "https://example.net", community: "Spoof" });
+  await upgrade(p, { [studioKey]: JSON.stringify(data), [fieldKey]: fieldV1 });
+  assert.equal(await p.locator("li small").count(), 0);
+  await p.getByRole("link", { name: "Check proof" }).click();
+  assert.equal(await p.evaluate(() => opened[0].scope.communityOrigin), "https://example.org");
+  assert.deepEqual(await p.evaluate(async () => Object.keys((await list())[0]).sort()), ["completed", "link", "title"]);
+  assert.equal(await p.evaluate(async () => (await add()).status), "existing");
+  const read = () => p.evaluate(key => JSON.parse(localStorage.getItem(key)), studioKey);
+  await p.evaluate(() => add("Notes", second));
+  data.items.unshift((await read()).items[0]);
+  assert.deepEqual(await read(), data);
+  await p.getByRole("button", { name: "Edit: Check proof" }).click();
+  await p.getByRole("textbox").fill("Edited");
+  await p.keyboard.press("Enter");
+  item.title = "Edited";
+  assert.deepEqual(await read(), data);
+  await p.evaluate(() => showSettings());
+  await p.getByRole("radio", { name: "Global" }).check();
+  assert.equal(await p.evaluate(async () => (await list()).find(i => i.title === "Edited").community), "Studio");
+  await p.getByRole("checkbox", { name: "Done: Edited" }).check();
+  item.completed = true;
+  assert.deepEqual(await read(), data);
+  await p.getByRole("button", { name: "Remove: Notes" }).click();
+  data.items.shift();
+  assert.deepEqual(await read(), data);
+  assert.equal(await p.evaluate(key => localStorage.getItem(key), fieldKey), fieldV1);
+});
+
+test("prototype keys at any level, corrupt JSON and future versions block writes", async t => {
+  const p = await pageFor(t);
+  const cases = ["{", studioV1.replace('"version":1', '"version":2')];
+  for (const key of ["__proto__", "constructor", "prototype"]) {
+    const dangerous = { [key]: { polluted: true } };
+    const data = JSON.parse(studioV1);
+    cases.push(JSON.stringify({ ...data, ...dangerous }), JSON.stringify({ ...data, items: [{ ...data.items[0], ...dangerous }] }),
+      JSON.stringify({ ...data, tags: [dangerous] }));
+  }
+  for (const raw of cases) {
+    await upgrade(p, { [studioKey]: raw });
+    await p.getByRole("alert").waitFor();
+    await assert.rejects(p.evaluate(() => add("Notes", second)), /Can't read/);
+    assert.deepEqual(await p.evaluate(() => [{ ...localStorage }, ({}).polluted]), [{ [studioKey]: raw }, undefined]);
+  }
+});
+
+test("malformed records leave valid rows visible and block destructive rewrites", async t => {
+  const p = await pageFor(t);
+  const data = JSON.parse(studioV1);
+  data.items.unshift(null, { ...JSON.parse(fieldV1).items[0], title: "\n" });
+  const raw = JSON.stringify(data);
+  await upgrade(p, { [studioKey]: raw });
+  await p.getByRole("alert").waitFor();
+  assert.deepEqual(await p.getByRole("link").allTextContents(), ["Check proof"]);
+  await p.getByRole("button", { name: "Remove: Check proof" }).click();
+  await assert.rejects(p.evaluate(() => add("Notes", second)), /Can't read/);
+  assert.equal(await p.evaluate(key => localStorage.getItem(key), studioKey), raw);
+});
+
+test("partial damage during Edit keeps the draft until the store is readable again", async t => {
+  const p = await pageFor(t);
+  const data = JSON.parse(studioV1);
+  data.items.push({ ...JSON.parse(fieldV1).items[0], completed: false });
+  const original = JSON.stringify(data);
+  await upgrade(p, { [studioKey]: original });
+  await p.getByRole("button", { name: "Edit: Check proof" }).click();
+  await p.getByRole("textbox").fill("Draft");
+  data.items[0].title = "";
+  const damaged = JSON.stringify(data);
+  await p.evaluate(({ key, raw }) => {
+    localStorage.setItem(key, raw);
+    dispatchEvent(new StorageEvent("storage", { key }));
+  }, { key: studioKey, raw: damaged });
+  await p.getByText("Can't read the full to-do list", { exact: false }).waitFor({ state: "attached" });
+  assert.equal(await p.getByText("This to-do was removed.").count(), 0);
+  assert.equal(await p.getByRole("textbox").inputValue(), "Draft");
+  await p.getByRole("button", { name: "Save" }).click();
+  assert.match(await p.getByRole("dialog").getByRole("alert").innerText(), /Can't read/);
+  assert.equal(await p.evaluate(key => localStorage.getItem(key), studioKey), damaged);
+  await p.evaluate(({ key, raw }) => localStorage.setItem(key, raw), { key: studioKey, raw: original });
+  await p.getByRole("button", { name: "Save" }).click();
+  assert.deepEqual(await p.getByRole("link").allTextContents(), ["Check layout", "Draft"]);
+});
+
+test("the 500-item limit spans legacy and canonical keys through the final write", async t => {
+  const p = await pageFor(t);
+  const alias = studioKey.replace("example.org", "Example.ORG./");
+  const item = JSON.parse(fieldV1).items[0];
+  const rows = () => Array.from({ length: 250 }, () => ({ ...item, id: crypto.randomUUID() }));
+  const legacy = rows();
+  const full = { [studioKey]: JSON.stringify({ version: 1, items: rows() }),
+    [alias]: JSON.stringify({ version: 1, items: legacy }) };
+  await upgrade(p, full);
+  await assert.rejects(p.evaluate(() => add()), /list is full/);
+  await p.evaluate(() => showAction({ ...messages.get(first).target, content: "One more" }));
+  await p.getByRole("button", { name: "Add", exact: true }).click();
+  assert.match(await p.getByRole("dialog").getByRole("alert").innerText(), /list is full/);
+  assert.deepEqual(await p.evaluate(() => ({ ...localStorage })), full);
+
+  // Another window fills the last slot after the initial capacity check.
+  await upgrade(p, { [alias]: JSON.stringify({ version: 1, items: legacy.slice(1) }) });
+  await assert.rejects(p.evaluate(({ key, raw }) => {
+    const generate = crypto.randomUUID.bind(crypto);
+    crypto.randomUUID = () => {
+      localStorage.setItem(key, raw);
+      return generate();
+    };
+    return add();
+  }, { key: alias, raw: full[alias] }), /list is full/);
+  assert.deepEqual(await p.evaluate(() => ({ ...localStorage })), full);
+});
+
+test("canonical and legacy v1 keys share a list without copying rows or crossing accounts", async t => {
+  const p = await pageFor(t);
+  const socket = new URL("https://example.org");
+  socket.protocol = "wss:";
+  const alias = studioKey.replace("https://example.org", socket.protocol + "//EXAMPLE.org./");
+  const unrelated = { [alias.replace("owner", "another")]: "{", [alias.replace("org.", "org:9443")]: "{" };
+  await upgrade(p, { [studioKey]: studioV1, ...unrelated });
+  for (const url of [socket.origin, "https://EXAMPLE.ORG/", "https://example.org.", "https://example.org"]) {
+    await p.evaluate(value => { client.communityOrigin = relay.origin = value; notifyRelay(); }, url);
+    assert.deepEqual(await p.evaluate(async () => (await list()).map(i => i.title)), ["Check proof"]);
+    assert.deepEqual(await p.getByRole("link").allTextContents(), ["Check proof"]);
+  }
+  await p.evaluate(({ key, raw }) => {
+    localStorage.setItem(key, raw);
+    dispatchEvent(new StorageEvent("storage", { key }));
+  }, { key: alias, raw: fieldV1 });
+  await expandDone(p);
+  await p.getByRole("link", { name: "Check layout" }).waitFor();
+  assert.deepEqual(await p.evaluate(() => ({ ...localStorage })), { [studioKey]: studioV1, [alias]: fieldV1, ...unrelated });
+  await p.evaluate(() => showSettings());
+  await p.getByRole("radio", { name: "Global" }).check();
+  assert.deepEqual(await p.evaluate(url => {
+    relay.origin = url;
+    notifyRelay();
+    return [first, second].map(id => actions[0].matches(messages.get(id).target, relay.session));
+  }, socket.protocol + "//EXAMPLE.org./"), [false, true]);
+  await p.evaluate(() => selectCommunity(null));
+  await expandDone(p);
+  assert.deepEqual(await p.getByRole("link").allTextContents(), ["Check proof", "Check layout"]);
+  await p.getByRole("checkbox", { name: "Done: Check layout" }).uncheck();
+  assert.equal(await p.evaluate(key => JSON.parse(localStorage.getItem(key)).items[0].completed, alias), false);
+  await p.getByRole("button", { name: "Remove: Check layout" }).click();
+  await p.evaluate(() => { unload(); load(); });
+  assert.deepEqual(await p.getByRole("link").allTextContents(), ["Check proof"]);
+  assert.equal(await p.evaluate(key => localStorage.getItem(key), studioKey), studioV1);
+});
+
+test("a legacy-only list accepts new rows under the canonical key and refuses conflicting IDs", async t => {
+  const p = await pageFor(t);
+  const alias = studioKey.replace("example.org", "Example.ORG./");
+  await upgrade(p, { [alias]: studioV1 });
+  await p.evaluate(() => { client.communityOrigin = relay.origin = "https://Example.org/"; notifyRelay(); });
+  assert.equal(await p.evaluate(async () => (await add()).status), "existing");
+  await p.evaluate(() => add("New", second));
+  const values = await p.evaluate(() => ({ ...localStorage }));
+  assert.deepEqual(Object.keys(values).sort(), [alias, studioKey].sort());
+  assert.equal(values[alias], studioV1);
+  assert.deepEqual(JSON.parse(values[studioKey]).items.map(i => i.title), ["New"]);
+  await upgrade(p, { [studioKey]: studioV1 });
+  await p.getByRole("alert").waitFor();
+  assert.deepEqual(await p.getByRole("link").allTextContents(), ["Check proof"]);
+  await assert.rejects(p.evaluate(() => add("Another", second)), /Can't read/);
+  assert.deepEqual(await p.evaluate(() => ({ ...localStorage })), { [alias]: studioV1, [studioKey]: studioV1 });
+});
+
+test("Global shows healthy communities alongside a future store without overwriting it", async t => {
+  const p = await pageFor(t);
+  const future = fieldV1.replace('"version":1', '"version":2');
+  await upgrade(p, { [studioKey]: studioV1, [fieldKey]: future, [scopeKey]: '{"scope":"global"}' });
+  await p.getByRole("alert").waitFor();
+  assert.deepEqual(await p.getByRole("link").allTextContents(), ["Check proof"]);
+  await assert.rejects(p.evaluate(() => list()), /Can't read/);
+  await p.getByRole("checkbox").check();
+  assert.equal(await p.evaluate(key => JSON.parse(localStorage.getItem(key)).items[0].completed, studioKey), true);
+  assert.equal(await p.evaluate(key => localStorage.getItem(key), fieldKey), future);
+});
+
+test("Personal space explains Per-community mode until a community is selected", async t => {
+  const p = await pageFor(t);
+  await upgrade(p, { [studioKey]: studioV1 });
+  await p.evaluate(() => selectCommunity(null));
+  assert.match(await p.getByRole("status").innerText(), /Choose a community or switch to Global in Settings → To-Do List/);
+  await p.evaluate(() => selectCommunity(relay));
+  await p.getByRole("link", { name: "Check proof" }).waitFor();
+});
+
 test("invalid stored records block reads and writes without changing raw data", async t => {
   const p = await pageFor(t);
   await p.evaluate(() => add());
   const item = await p.evaluate(() => store().items[0]);
   const cases = [
     { version: 2, items: [item] },
-    { items: [{ ...item, extra: true }] },
     { items: [{ ...item, title: " untrimmed" }] },
     { items: [{ ...item, messageId: "bad" }] },
     { items: [item, { ...item, messageId: "c".repeat(64) }] },

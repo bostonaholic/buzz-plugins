@@ -13,17 +13,36 @@ function eventId(id) {
 }
 
 function validItem(item) {
-  const fields = ["id", "title", "channelId", "messageId", "completed", "createdAt", "threadRootId"];
-  return item && Object.keys(item).every(key => fields.includes(key)) &&
+  let title;
+  try { title = shortTitle(item?.title); }
+  catch { return false; }
+  return title === item.title &&
     typeof item.id === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(item.id) &&
-    shortTitle(item.title) === item.title && typeof item.channelId === "string" && item.channelId.trim() &&
+    typeof item.channelId === "string" && item.channelId.trim() &&
     eventId(item.messageId) && (item.threadRootId === undefined ||
       (eventId(item.threadRootId) && item.threadRootId !== item.messageId)) &&
     typeof item.completed === "boolean" && Number.isSafeInteger(item.createdAt);
 }
 
-function storeKey(viewer, origin) {
-  return "bostonaholic.todo-list.store.v1:" + JSON.stringify([viewer, origin]);
+const storePrefix = "bostonaholic.todo-list.store.v1:";
+
+function storeKey(viewer, url) {
+  return storePrefix + JSON.stringify([viewer, origin(url) ?? url]);
+}
+
+// Older versions used the host's exact spelling. Never copy or delete these stores.
+function storeKeys(canonical) {
+  const keys = [canonical];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key?.startsWith(storePrefix) || key === canonical) continue;
+    let parts;
+    try { parts = JSON.parse(key.slice(storePrefix.length)); }
+    catch { continue; }
+    if (Array.isArray(parts) && parts.length === 2 && typeof parts[1] === "string" &&
+        storeKey(parts[0], parts[1]) === canonical) keys.push(key);
+  }
+  return keys;
 }
 
 function settingsKey(viewer) {
@@ -54,19 +73,53 @@ function origin(id) {
   } catch { return; }
 }
 
-function storedItems(key) {
-  const raw = localStorage.getItem(key);
-  if (raw === null) return [];
-  const data = JSON.parse(raw);
-  if (data.version !== 1 || Object.keys(data).length !== 2 || !Array.isArray(data.items) ||
-      data.items.length > 500 || !data.items.every(validItem) ||
-      new Set(data.items.map(i => i.id)).size !== data.items.length)
+function parseStore(raw) {
+  if (raw === null) return { version: 1, items: [] };
+  const data = JSON.parse(raw, (key, value) => {
+    if (key === "__proto__" || key === "constructor" || key === "prototype")
+      throw Error("Unsafe to-do field.");
+    return value;
+  });
+  if (data?.version !== 1 || !Array.isArray(data.items) || data.items.length > 500)
     throw Error("Invalid to-do list.");
-  return data.items;
+  return data;
 }
 
-function read(key) {
-  return storedItems(key).sort((a, b) => b.createdAt - a.createdAt);
+// Only the page can show partial results. Tools and writes require a complete, valid read.
+function stores(canonical, onError) {
+  const result = [], seen = new Set();
+  for (const key of storeKeys(canonical)) {
+    try {
+      const data = parseStore(localStorage.getItem(key));
+      const valid = data.items.filter(validItem);
+      if (new Set(valid.map(item => item.id)).size !== valid.length)
+        throw Error("Duplicate to-do ID.");
+      const rows = valid.filter(item => !seen.has(item.id));
+      if (rows.length !== data.items.length) {
+        if (!onError) throw Error("Invalid or ambiguous to-do item.");
+        onError();
+        data.items = rows;
+      }
+      for (const item of rows) seen.add(item.id);
+      result.push({ key, data });
+    } catch (error) {
+      if (!onError) throw error;
+      onError();
+    }
+  }
+  return result;
+}
+
+function read(key, onError) {
+  // Stored extensions, including origin and community, are never host attributes.
+  return stores(key, onError).flatMap(({ data }) => data.items.map(
+    ({ id, title, channelId, messageId, threadRootId, completed, createdAt }) =>
+      ({ id, title, channelId, messageId, threadRootId, completed, createdAt })
+  )).sort((a, b) => b.createdAt - a.createdAt);
+}
+
+function findStore(key, id) {
+  return stores(key).find(({ data }) => data.items.some(item => item.id === id));
 }
 
 function suggestedTitle(content) {
@@ -152,9 +205,9 @@ export function apply(ctx) {
     return names;
   }
 
-  function globalItems(viewer) {
+  function globalItems(viewer, onError) {
     return [...communities(viewer)].flatMap(([origin, community]) =>
-      read(storeKey(viewer, origin)).map(item => ({ ...item, origin, community })))
+      read(storeKey(viewer, origin), onError).map(item => ({ ...item, origin, community })))
       .sort((a, b) => b.createdAt - a.createdAt);
   }
 
@@ -193,13 +246,25 @@ export function apply(ctx) {
       state = now && { ...now };
       key = state && storeKey(state.viewer, state.origin);
     }
-    try { publish({ viewer, global, items: global ? globalItems(viewer) : key && read(key) }); }
-    catch { publish({ viewer, global, error: "Can't read the to-do list on this device." }); }
+    let items, error;
+    function failed() { error = "Can't read the full to-do list on this device."; }
+    try { items = global ? globalItems(viewer, failed) : key && read(key, failed); }
+    catch { failed(); }
+    publish({ viewer, global, items: error && !items?.length ? undefined : items, error });
   }
 
-  function save(items, targetKey = key) {
-    localStorage.setItem(targetKey, JSON.stringify({ version: 1, items }));
+  function save(targetKey, store) {
+    localStorage.setItem(store.key, JSON.stringify(store.data));
     if (targetKey === key || snapshot.global) load();
+  }
+
+  function insert(targetKey, item) {
+    const all = stores(targetKey);
+    if (all.reduce((count, store) => count + store.data.items.length, 0) >= 500)
+      throw Error("To-do list is full.");
+    const canonical = all[0];
+    canonical.data.items.unshift(item);
+    save(targetKey, canonical);
   }
 
   function subscribe(listener) {
@@ -212,8 +277,8 @@ export function apply(ctx) {
     style.textContent = styles();
     document.head.append(style);
     function storage(event) {
-      if (event.key === null || event.key === key || event.key === settingsKey(snapshot.viewer) ||
-          (snapshot.global && event.key.startsWith("bostonaholic.todo-list.store.v1:"))) load();
+      if (event.key === null || event.key === settingsKey(snapshot.viewer) ||
+          event.key.startsWith(storePrefix)) load();
     }
     window.addEventListener("storage", storage);
     const unsubscribe = ctx.relay.subscribe(load);
@@ -333,7 +398,7 @@ export function apply(ctx) {
       guard();
       if (checkedTarget(thread, event, channelId, messageId).threadRootId !== threadRootId)
         throw Error("Message changed.");
-      save([item, ...items], targetKey);
+      insert(targetKey, item);
       return { status: "added", ...summary(item) };
     } finally { close(); }
   });
@@ -364,7 +429,7 @@ export function apply(ctx) {
       if (latest.length >= 500) return "To-do list is full. Remove items first.";
       try {
         const item = newItem(title, channelId, id, eventId(threadRootId) ? threadRootId : undefined);
-        save([item, ...latest]);
+        insert(key, item);
       } catch { return "Couldn’t save the to-do list on this device."; }
       close();
     }
@@ -425,7 +490,8 @@ export function apply(ctx) {
     icon: () => h("svg", { width: "1rem", height: "1rem", viewBox: "0 0 24 24", fill: "none",
       stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round",
       "aria-hidden": true, focusable: "false" }, h("path", { d: "M3 6l2 2 4-4M13 6h8M3 16l2 2 4-4M13 16h8M17 12v8" })),
-    matches: (message, session) => available(message, session) && !openItem(snapshot.items, message.channelId, message.id, state.origin),
+    matches: (message, session) => available(message, session) &&
+      !openItem(snapshot.items, message.channelId, message.id, origin(state.origin) ?? state.origin),
   });
 
   function canUse(item, viewer, owner) {
@@ -496,7 +562,7 @@ export function apply(ctx) {
       settling.forEach((_, id) => { if (!items?.some(i => rowId(i) === id && i.completed)) cancel(id); });
       if (editing) {
         if (editing.context !== context || (global && !communities(viewer).has(editing.item.origin))) discard();
-        else if (items && !items.some(i => rowId(i) === rowId(editing.item))) discard(true);
+        else if (!error && items && !items.some(i => rowId(i) === rowId(editing.item))) discard(true);
         return;
       }
       const target = focus.current;
@@ -543,23 +609,23 @@ export function apply(ctx) {
     }
     function rename(title) {
       const { item } = editing;
-      let targetKey, latest;
+      let targetKey, store;
       try {
         if (editing.context !== context || !canEdit(item, readScope(viewer))) {
           discard();
           return load();
         }
         targetKey = storeKey(viewer, item.origin ?? owner.origin);
-        latest = storedItems(targetKey);
+        store = findStore(targetKey, item.id);
       } catch { return "Can't read the to-do list on this device."; }
-      const match = latest.find(i => i.id === item.id);
+      const match = store?.data.items.find(i => i.id === item.id);
       if (!match) {
         discard(true);
         return load();
       }
       if (title !== item.title && title !== match.title) {
         match.title = title;
-        try { save(latest, targetKey); }
+        try { save(targetKey, store); }
         catch { return "Couldn’t save the to-do list on this device."; }
       } else load();
       close();
@@ -568,11 +634,12 @@ export function apply(ctx) {
       if (!canUse(item, viewer, owner)) return;
       const targetKey = storeKey(viewer, item.origin ?? owner.origin);
       const id = rowId(item);
-      let latest;
-      try { latest = read(targetKey); }
-      catch { load(); return; }
+      let store;
+      try { store = findStore(targetKey, item.id); }
+      catch { return load(); }
+      if (!store) return load();
+      const latest = store.data.items;
       const index = latest.findIndex(i => i.id === item.id);
-      if (index < 0) return load();
       cancel(id);
       if (completed === false) follow(id);
       if (completed === undefined) {
@@ -584,7 +651,7 @@ export function apply(ctx) {
         settling.delete(id);
         redraw();
       }, 800));
-      try { save(latest, targetKey); }
+      try { save(targetKey, store); }
       catch {
         cancel(id);
         focus.current = undefined;
@@ -597,12 +664,13 @@ export function apply(ctx) {
         rows.map(item => h(Row, { key: rowId(item), item, viewer, owner, change, edit })));
     }
     let body;
-    if (error) body = h("div", { role: "alert" }, error, button("Retry", load));
-    else if (!items) body = ui.LoadingRegion
+    if (!global && viewer && selected === null) body = h("p", { role: "status" },
+      "Choose a community or switch to Global in Settings → To-Do List.");
+    else if (!items && !error) body = ui.LoadingRegion
       ? h(ui.LoadingRegion, { pending: true, label: "Loading to-do list…" })
       : h("p", { role: "status" }, "Loading to-do list…");
-    else if (!items.length) body = h("div", null, "No to-dos yet", h("p", null, "Your agents add review requests here."));
-    else body = h(React.Fragment, null,
+    else if (items?.length === 0) body = h("div", null, "No to-dos yet", h("p", null, "Your agents add review requests here."));
+    else if (items) body = h(React.Fragment, null,
       open.length ? list(open, "To-do", "ui-card") : h("div", { className: "btl-clear" }, "No open to-dos"),
       done.length > 0 && h("h2", null,
         h("button", { className: "btl-toggle", type: "button", "aria-expanded": showDone,
@@ -614,6 +682,7 @@ export function apply(ctx) {
     return h(React.Fragment, null,
       h("section", { className: "btl", inert: !!editing && !ui.Dialog },
         h("h1", { tabIndex: -1, ref: heading }, "To-Do List"),
+        error && h("div", { role: "alert" }, error, button("Retry", load)),
         removed === context && h("div", { role: "alert" }, "This to-do was removed."), body),
       editing && h(TitleDialog, { edit: true, initial: editing.item.title, commit: rename, close }));
   }

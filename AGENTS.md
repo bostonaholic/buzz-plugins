@@ -60,3 +60,13 @@ Before committing or opening a PR run
 Use SSH-signed commits with a bracketed scope. Verify each signature with
 `git log -1 --show-signature` before pushing. Open a PR against main with
 verification evidence and any live checks still outstanding.
+
+## Shared To-Do List storage
+
+Keep `bostonaholic.todo-list.store.v1:` (account and community) and
+`bostonaholic.todo-list.settings.v1:` (account) permanent. Never write, clear
+or migrate user data on activation, disposal, reload or update. Migrations
+must be additive and non-destructive. Preserve safe v1 extensions on writes.
+Keep settings validation strict and derive community identity from Buzz.
+Never overwrite corrupt or unsupported stores. Keep frozen release fixtures
+in `tests/todo-list.test.js` and add upgrade tests for each storage change.

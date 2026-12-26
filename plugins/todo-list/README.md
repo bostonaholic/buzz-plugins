@@ -47,5 +47,23 @@ until removed or storage is cleared. The suggested title comes from the
 first non-empty line of the message. Only the title you submit is saved
 from its text. The list does not sync across devices. No host grants are required.
 
+## Data retention
+
+Updates, reloads and unloading the plugin leave your lists and scope setting
+untouched. In Personal space, choose a community or switch to **Global** in
+**Settings → To-Do List**. Changing scope does not move or delete items.
+
+The permanent local storage keys start with `bostonaholic.todo-list.store.v1:`
+for each account and community and `bostonaholic.todo-list.settings.v1:` for
+each account. New items use the normalized community address. The plugin also
+reads older spellings and saves changes to existing items in their original
+store. Updates must preserve safe extra fields and use only additive,
+non-destructive migrations tested against frozen release data.
+
+If a store is damaged or uses an unsupported version, the page shows a warning
+and any rows it can safely read. The plugin blocks writes to that community.
+Keep the stored data intact and retry after restoring a valid copy or installing
+a compatible version.
+
 The demo runs the plugin in a simulated Buzz host with fictional messages,
 agent calls, a message menu and navigation.
