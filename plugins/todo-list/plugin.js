@@ -476,6 +476,7 @@ export function apply(ctx) {
 
   function Page() {
     const { items, error, owner, viewer, global, selected } = React.useSyncExternalStore(subscribe, () => snapshot);
+    const [expanded, setExpanded] = React.useState();
     const [editing, setEditing] = React.useState();
     const [removed, setRemoved] = React.useState();
     const heading = React.useRef(), focus = React.useRef();
@@ -484,12 +485,14 @@ export function apply(ctx) {
     const [, redraw] = React.useReducer(n => n + 1, 0);
     const open = items?.filter(i => !i.completed || settling.has(rowId(i)));
     const done = items?.filter(i => i.completed && !settling.has(rowId(i)));
+    const showDone = expanded === context;
     function cancel(id) {
       clearTimeout(settling.get(id));
       settling.delete(id);
     }
     React.useLayoutEffect(() => () => settling.forEach((_, id) => cancel(id)), [settling]);
     React.useLayoutEffect(() => {
+      if (expanded && (!showDone || !done?.length)) setExpanded(undefined);
       settling.forEach((_, id) => { if (!items?.some(i => rowId(i) === id && i.completed)) cancel(id); });
       if (editing) {
         if (editing.context !== context || (global && !communities(viewer).has(editing.item.origin))) discard();
@@ -500,20 +503,23 @@ export function apply(ctx) {
       if (target === undefined) return;
       focus.current = undefined;
       const page = heading.current.parentElement;
-      if (typeof target === "string") return (page.querySelector(target) ?? heading.current).focus();
-      const boxes = page.querySelectorAll("input");
-      (boxes[target] ?? boxes[boxes.length - 1] ?? heading.current).focus();
+      (target(page) ?? page.querySelector(".btl-toggle") ?? heading.current).focus();
     });
     function rowSelector(id) {
       return '[data-id="' + CSS.escape(id) + '"]';
     }
-    function follow(id) {
-      const row = rowSelector(id);
+    function follow(id, removing = false) {
+      const selector = rowSelector(id);
+      const row = heading.current.parentElement.querySelector(selector);
       const active = document.activeElement;
-      if (heading.current.parentElement.querySelector(row)?.contains(active)) {
-        const control = active.matches("button:last-child") ? "button:last-child" : active.tagName;
-        focus.current = row + " " + control;
-      }
+      if (!row || (!removing && !row.contains(active))) return;
+      const control = active.matches("button:last-child") ? "button:last-child" : active.tagName;
+      // Several timers can settle before React commits. Skip every departing sibling.
+      const siblings = [...row.parentElement.children];
+      const index = siblings.indexOf(row);
+      const neighbors = [...siblings.slice(index + 1), ...siblings.slice(0, index).reverse()];
+      focus.current = page => page.querySelector(selector + " " + control) ??
+        neighbors.find(el => el.isConnected)?.querySelector("input") ?? page.querySelector("li input");
     }
     function canEdit(item, globalScope) {
       const now = active();
@@ -527,11 +533,11 @@ export function apply(ctx) {
       setEditing({ item, context });
     }
     function close() {
-      focus.current = rowSelector(rowId(editing.item)) + " button:first-of-type";
+      focus.current = page => page.querySelector(rowSelector(rowId(editing.item)) + " button:first-of-type");
       setEditing(undefined);
     }
     function discard(deleted = false) {
-      focus.current = "h1";
+      focus.current = () => heading.current;
       setRemoved(deleted ? context : undefined);
       setEditing(undefined);
     }
@@ -571,7 +577,7 @@ export function apply(ctx) {
       if (completed === false) follow(id);
       if (completed === undefined) {
         latest.splice(index, 1);
-        focus.current = [...open, ...done].indexOf(item);
+        follow(id, true);
       } else latest[index].completed = completed;
       if (completed) settling.set(id, setTimeout(() => {
         follow(id);
@@ -596,8 +602,15 @@ export function apply(ctx) {
       ? h(ui.LoadingRegion, { pending: true, label: "Loading to-do list…" })
       : h("p", { role: "status" }, "Loading to-do list…");
     else if (!items.length) body = h("div", null, "No to-dos yet", h("p", null, "Your agents add review requests here."));
-    else body = h(React.Fragment, null, list(open, "To-do", "ui-card"),
-      done.length > 0 && h("h2", null, "Done"), list(done, "Done", "ui-card btl-done"));
+    else body = h(React.Fragment, null,
+      open.length ? list(open, "To-do", "ui-card") : h("div", { className: "btl-clear" }, "No open to-dos"),
+      done.length > 0 && h("h2", null,
+        h("button", { className: "btl-toggle", type: "button", "aria-expanded": showDone,
+          onClick: event => {
+            event.currentTarget.focus();
+            setExpanded(showDone ? undefined : context);
+          } }, h("span", { "aria-hidden": true }, "›"), "Done (" + done.length + ")")),
+      showDone && list(done, "Done", "btl-done"));
     return h(React.Fragment, null,
       h("section", { className: "btl", inert: !!editing && !ui.Dialog },
         h("h1", { tabIndex: -1, ref: heading }, "To-Do List"),
@@ -624,8 +637,18 @@ function styles() {
 .btl { box-sizing:border-box; width:100%; max-width:44rem; margin:auto; max-height:100%; overflow:auto;
   padding:clamp(16px,5%,var(--space-panel-inset,24px)); color:var(--text-standard,CanvasText); font-family:inherit }
 .btl h1 { margin:0 0 16px; font-size:20px; line-height:28px; font-weight:600 }
-.btl h2 { margin:20px 0 8px; font-size:13px; line-height:20px; font-weight:600 }
-.btl h2,.btl .btl-done { color:var(--text-subtle,GrayText) }
+.btl h2 { margin:12px 0 0 }
+.btl .btl-clear { font-size:14px; line-height:20px }
+.btl .btl-toggle,.btl .btl-done,.btl .btl-done small { color:var(--text-subtle,CanvasText) }
+.btl .btl-toggle { display:flex; align-items:center; gap:6px; min-height:32px; padding:4px 8px;
+  background:transparent; border:0; cursor:pointer; font-family:inherit; font-weight:500; font-size:13px; line-height:20px }
+.btl .btl-toggle span { font-size:18px }
+.btl .btl-toggle[aria-expanded=true] span { transform:rotate(90deg) }
+.btl .btl-toggle:hover { background:var(--fill-subtle,transparent) }
+.btl .btl-done li { gap:6px; padding:4px 8px; font-size:14px; line-height:20px }
+.btl .btl-done :is(label,input,button) { color:inherit }
+.btl .btl-done input { width:16px; height:16px; accent-color:currentColor }
+.btl .btl-done li > button { font-size:12px; line-height:20px; background:transparent }
 .btl ul { margin:0; padding:0; list-style:none }
 .btl li { position:relative; cursor:pointer; display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; align-items:center;
   gap:8px; padding:12px 8px; font-size:15px; line-height:22px; overflow-wrap:anywhere }
@@ -652,8 +675,9 @@ function styles() {
 @media(forced-colors:active) {
   .btl-dialog { border:1px solid CanvasText }
   .btl-dialog .btl-button { color:ButtonText; background:ButtonFace; border:1px solid ButtonText }
-  .btl,.btl h2,.btl .btl-done { color:CanvasText }
-  .btl .btl-button,.btl li > button { color:ButtonText }
+  .btl,.btl .btl-done,.btl .btl-done small { color:CanvasText }
+  .btl .btl-button,.btl li > button,.btl .btl-toggle,.btl .btl-done button { color:ButtonText }
+  .btl .btl-done input { accent-color:auto }
   .btl .btl-link { color:LinkText }
   .btl :focus-visible { outline-color:Highlight }
 }`;

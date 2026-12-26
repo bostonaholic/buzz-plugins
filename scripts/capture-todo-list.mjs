@@ -30,7 +30,7 @@ try {
   await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   await page.evaluate(() => document.fonts.ready);
-  for (let i = 0; i < 450; i++) {
+  for (let i = 0; i < 600; i++) {
     if (i) await page.clock.runFor(Math.round(i * 1000 / 30) - Math.round((i - 1) * 1000 / 30));
     await page.evaluate(t => window.frameAt(t), i);
     if (errors.length) throw Error(errors.join("\n"));
@@ -41,7 +41,7 @@ try {
   await browser.close();
 }
 
-copyFileSync(join(directory, "0449.png"), join(directory, "demo-poster.png"));
+copyFileSync(join(directory, "0410.png"), join(directory, "demo-poster.png"));
 execFileSync("ffmpeg", [
   "-v", "error", "-framerate", "30", "-i", join(directory, "%04d.png"),
   "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "15", "-preset", "medium",

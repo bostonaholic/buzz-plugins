@@ -13,7 +13,7 @@ nav button[aria-current] {color:#135344; background:#e0efe9}
 aside {padding:34px 88px}
 p {margin:6px 0 14px}
 small {color:#17634f}
-section.btl ul {border:1px solid #dde1e5; border-radius:12px; overflow:hidden}
+section.btl .ui-card {border:1px solid #dde1e5; border-radius:12px; overflow:hidden}
 input {accent-color:#17634f}
 aside div {position:relative; margin-bottom:24px; padding:12px; border-left:3px solid transparent}
 aside div.selected {background:#f1f7f5; border-color:#17634f}
@@ -72,7 +72,8 @@ window.frameAt = async frame => {
   if (frame === 130 && $('[role="dialog"] input').value !== message.content) throw Error("Wrong suggestion");
   if (frame === 170 && ($('[role="dialog"]') || action.matches(message, relay.session))) throw Error("Owner add failed");
   const actions = [[80, $("#menu")], [115, $("#action")], [165, $('button[type="submit"]')],
-    [205, tab], [260, $("li:last-child")], [320, tab], [370, $("li:last-child input")]];
+    [205, tab], [260, $("li:last-child")], [320, tab], [370, $("li:last-child input")],
+    [450, $(".btl-toggle")], [540, $(".btl-toggle")]];
   for (const [end, target] of actions) {
     if (frame >= end - 32 && frame <= end) move(target, end - frame + 1);
     if (frame === end) document.elementFromPoint(x, y).click();
@@ -81,13 +82,18 @@ window.frameAt = async frame => {
     throw Error("Unexpected undone count");
   if (frame === 265 && $("aside").hidden) throw Error("Navigation failed");
   if (frame > 375 && frame < 405) { x -= 4; y += 3; }
+  if ((frame > 455 && frame < 490) || (frame > 545 && frame < 580)) { x += 5; y += 2; }
   cursor.style.left = x + "px";
   cursor.style.top = y + "px";
-  if (frame === 393 && ($(".btl-done") || !$("li:last-child input").checked))
+  if (frame === 393 && ($(".btl-toggle") || $(".btl-done") || !$("li:last-child input").checked))
     throw Error("Completed row moved too soon");
-  if (frame === 449 && (!$(".btl-done input").checked || $("li input").checked ||
-      $("h2").textContent !== "Done" || $(".btl-done a").textContent !== "Review proof" ||
+  if (frame === 490 && ($(".btl-toggle").ariaExpanded !== "true" || !$(".btl-done input").checked ||
+      $(".btl-done a").textContent !== "Review proof" || document.querySelectorAll("li .btl-link").length !== 2))
+    throw Error("Missing completed item");
+  if ([410, 599].includes(frame) && ($(".btl-toggle").ariaExpanded !== "false" || $(".btl-done") ||
+      !$(".btl-toggle").textContent.endsWith("Done (1)") || $("li input").checked ||
       $('ul[aria-label="To-do"] a').textContent !== "Approve release notes" ||
-      document.querySelectorAll("li .btl-link").length !== 2 || !(await list())[1].completed))
-    throw Error("Unexpected final list");
+      document.querySelectorAll("li .btl-link").length !== 1 || !(await list())[1].completed ||
+      $("[data-badge]").textContent !== "1"))
+    throw Error("Unexpected collapsed list");
 };

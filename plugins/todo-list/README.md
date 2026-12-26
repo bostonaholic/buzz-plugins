@@ -1,6 +1,6 @@
 # Shared To-Do List
 
-[![Approve release notes open, Review proof under Done, and a count of 1 in navigation](./demo-poster.png)](./demo.mp4)
+[![Approve release notes open, Done (1) collapsed, and a navigation badge of 1](./demo-poster.png)](./demo.mp4)
 
 [Watch the demo (mp4)](./demo.mp4)
 
@@ -13,8 +13,11 @@ Choose **Edit** on an open or completed item to change its title. Use one
 line of up to 60 characters. Press Enter or choose **Save** to keep it.
 Press Escape or choose **Cancel** to discard changes.
 
-Checked items move to **Done** after a brief delay. Uncheck an item to
-return it to the active list, or choose **Remove** to delete it immediately.
+Checked items move to **Done** after a brief delay. Choose **Done (N)** to
+show or hide completed items. **Done** starts collapsed and resets when
+you switch accounts, communities or scopes.
+Uncheck an item to return it to the active list, or choose **Remove** to
+delete it immediately.
 The navigation badge shows how many to-dos remain undone and disappears at zero.
 Only you can edit, complete or remove items.
 

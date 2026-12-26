@@ -262,10 +262,15 @@ test("Global combines joined lists in Personal space and preserves each store on
   assert.equal(await p.locator("nav").textContent(), "");
   assert.deepEqual(await p.evaluate(async () => (await list()).map(i => i.title)), ["Studio task"]);
   await p.evaluate(() => selectCommunity(other));
+  await expandDone(p);
   await p.getByRole("link", { name: "Field task" }).waitFor();
   assert.deepEqual(await p.getByRole("link").allTextContents(), ["Field task"]);
   assert.deepEqual(await p.evaluate(() => buckets()), original);
   await p.getByRole("radio", { name: "Global" }).check();
+  await expandDone(p);
+  assert.equal(await p.locator(".btl-done small").textContent(), "Field");
+  await p.evaluate(() => selectCommunity(null));
+  await expandDone(p);
   await p.getByRole("checkbox", { name: "Done: Field task" }).uncheck();
   assert.equal(await p.locator("nav").textContent(), "2");
   await p.getByRole("button", { name: "Remove: Studio task" }).click();
@@ -813,6 +818,14 @@ async function timedPage(t) {
   return p;
 }
 
+async function expandDone(p, count = 1) {
+  const toggle = p.getByRole("button", { name: "Done (" + count + ")", exact: true });
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(await p.locator(".btl-done").count(), 0);
+  await toggle.click();
+  assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+}
+
 test("Done waits 800ms while completion persists and the badge updates immediately", async t => {
   const p = await timedPage(t);
   // A second subscriber can flush the page before save returns.
@@ -825,14 +838,23 @@ test("Done waits 800ms while completion persists and the badge updates immediate
   assert.equal(await p.locator("nav").innerHTML(), "");
   await p.clock.runFor(799);
   assert.equal(await open.locator("input:checked").count(), 1);
+  assert.equal(await p.locator(".btl-toggle").count(), 0);
   assert.equal(await done.count(), 0);
   await p.clock.runFor(1);
-  await p.getByRole("heading", { name: "Done" }).waitFor();
+  await p.getByRole("heading", { name: "Done (1)" }).waitFor();
+  await p.getByText("No open to-dos", { exact: true }).waitFor();
+  assert.equal(await p.locator(".btl-toggle:focus").count(), 1);
+  assert.equal(await p.getByRole("checkbox").count(), 0);
+  assert.equal(await done.count(), 0);
+  await expandDone(p);
+  await p.keyboard.press("Tab");
   assert.equal(await open.count(), 0);
   assert.equal(await done.locator("input:checked:focus").count(), 1);
   await done.getByRole("checkbox").click();
   assert.equal(await done.count(), 0);
   assert.equal(await open.locator("input:focus").count(), 1);
+  assert.equal(await p.locator(".btl-toggle").count(), 0);
+  assert.equal(await p.getByText("No open to-dos").count(), 0);
   assert.equal(await open.getByRole("checkbox").isChecked(), false);
   assert.equal(await p.locator("nav").textContent(), "1");
 });
@@ -841,7 +863,7 @@ test("Done delay cancels on uncheck and starts fresh per item", async t => {
   const p = await timedPage(t);
   const proof = p.getByRole("checkbox", { name: "Done: Review proof" });
   await proof.check();
-  await p.clock.runFor(400);
+  await p.clock.runFor(799);
   await proof.uncheck();
   await p.clock.runFor(500);
   assert.equal(await p.getByRole("list", { name: "To-do" }).locator("input:not(:checked)").count(), 1);
@@ -850,9 +872,12 @@ test("Done delay cancels on uncheck and starts fresh per item", async t => {
   await p.clock.runFor(400);
   await p.getByRole("checkbox", { name: "Done: Notes" }).check();
   await p.clock.runFor(400);
-  await p.getByRole("list", { name: "Done" }).getByText("Review proof").waitFor();
+  await p.getByRole("button", { name: "Done (1)" }).waitFor();
   assert.equal(await p.getByRole("list", { name: "To-do" }).locator("input:focus").count(), 1);
+  await expandDone(p);
+  await p.getByRole("checkbox", { name: "Done: Notes" }).focus();
   await p.clock.runFor(400);
+  await p.locator(".btl-done input:focus").waitFor();
   await p.locator(".btl-done li").nth(1).waitFor();
   assert.deepEqual(await p.locator(".btl-done a").allTextContents(), ["Notes", "Review proof"]);
 });
@@ -862,6 +887,7 @@ test("Done renders immediately on reload and storage events, with navigation and
   await p.getByRole("checkbox").check();
   await p.evaluate(() => { unload(); load(); });
   const done = p.getByRole("list", { name: "Done" });
+  await expandDone(p);
   await done.getByRole("link").click();
   assert.equal(await p.evaluate(() => opened[0].messageId), "a".repeat(64));
   await p.evaluate(async () => {
@@ -877,6 +903,85 @@ test("Done renders immediately on reload and storage events, with navigation and
   await done.getByRole("button", { name: /^Remove:/ }).click();
   assert.equal(await p.locator("h1:focus").count(), 1);
   await p.getByText("No to-dos yet").waitFor();
+});
+
+test("Done disclosure supports keyboard and touch without writing storage", async t => {
+  const p = await pageFor(t, { hasTouch: true, viewport: { width: 320, height: 568 } });
+  await p.evaluate(() => add());
+  await p.getByRole("checkbox").check();
+  const data = await p.evaluate(() => { unload(); load(); return JSON.stringify(localStorage); });
+  const toggle = p.getByRole("button", { name: "Done (1)" });
+  await p.keyboard.press("Tab");
+  assert.equal(await p.locator(".btl-toggle:focus").count(), 1);
+  await p.keyboard.press("Enter");
+  assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+  await p.keyboard.press("Space");
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(await p.getByRole("link").count(), 0);
+  await toggle.tap();
+  for (const selector of [".btl-toggle", "li label", "li a", "li button:first-of-type", "li button:last-child"]) {
+    if (selector !== ".btl-toggle") await p.keyboard.press("Tab");
+    const target = p.locator(selector);
+    const box = await target.boundingBox();
+    assert.ok(box.width >= 44 && box.height >= 44, selector);
+    assert.equal(await target.evaluate(el => el.contains(document.activeElement)), true);
+  }
+  assert.equal(await p.evaluate(() => JSON.stringify(localStorage)), data);
+});
+
+test("collapsed Done follows remaining open rows and resets after last removal", async t => {
+  const p = await timedPage(t);
+  await p.evaluate(() => add("Notes", second));
+  await p.getByRole("checkbox").first().check();
+  await p.clock.runFor(800);
+  await p.locator('input[aria-label="Done: Review proof"]:focus').waitFor();
+  await expandDone(p);
+  await p.getByRole("button", { name: "Remove: Notes" }).click();
+  assert.equal(await p.locator("input:focus").count(), 1);
+  await p.evaluate(() => add("Notes", second));
+  await p.getByRole("checkbox").last().check();
+  await p.clock.runFor(800);
+  await p.locator('input[aria-label="Done: Notes"]:focus').waitFor();
+  await p.getByRole("button", { name: "Remove: Notes" }).click();
+  assert.equal(await p.locator(".btl-toggle:focus").count(), 1);
+  await expandDone(p);
+});
+
+test("closing Done mid-delay keeps simultaneous completions collapsed", async t => {
+  const p = await timedPage(t);
+  await p.getByRole("checkbox").check();
+  await p.clock.runFor(800);
+  await expandDone(p);
+  await p.evaluate(async () => { await add("Notes", second); await add("Again"); });
+  const open = p.getByRole("list", { name: "To-do" });
+  await open.getByRole("checkbox").first().check();
+  await open.getByRole("checkbox").last().check();
+  await p.locator(".btl-toggle").click();
+  await open.getByRole("link").last().focus();
+  await p.clock.runFor(800);
+  await p.getByRole("button", { name: "Done (3)", expanded: false }).waitFor();
+  assert.equal(await p.locator(".btl-toggle:focus").count(), 1);
+  assert.equal(await p.getByRole("list").count(), 0);
+  await expandDone(p, 3);
+  await p.getByRole("button", { name: "Remove: Review proof" }).click();
+  await p.locator('input[aria-label="Done: Notes"]:focus').waitFor();
+});
+
+test("edit across settlement returns to collapsed Done after cancel or save", async t => {
+  const p = await timedPage(t);
+  for (const key of ["Escape", "Enter"]) {
+    await p.getByRole("checkbox").check();
+    await p.getByRole("button", { name: /^Edit:/ }).click();
+    await p.getByRole("textbox").fill("Changed");
+    await p.clock.runFor(800);
+    await p.locator(".btl-toggle").waitFor();
+    assert.equal(await p.locator("form input:focus").inputValue(), "Changed");
+    await p.keyboard.press(key);
+    assert.equal(await p.locator(".btl-toggle:focus").count(), 1);
+    await expandDone(p);
+    assert.equal(await p.getByRole("link").textContent(), key === "Escape" ? "Review proof" : "Changed");
+    await p.getByRole("checkbox").uncheck();
+  }
 });
 
 test("Done timers clear on cancellation, removal, account changes and unload", async t => {
@@ -916,6 +1021,7 @@ test("Done timers clear on cancellation, removal, account changes and unload", a
       await p.getByText("No to-dos yet").waitFor();
       assert.equal(await p.evaluate(() => pendingMoves.size), 0);
       await p.evaluate(() => { Object.assign(relay, { viewer: "owner", origin: location.origin }); notifyRelay(); });
+      await expandDone(p);
       await p.getByRole("list", { name: "Done" }).getByRole("checkbox").click();
     }
     assert.equal(await p.evaluate(() => pendingMoves.size), 0, action);
@@ -1164,6 +1270,7 @@ test("edit title in Global preserves the original community, latest fields and o
   assert.deepEqual(await p.evaluate(() => buckets()), expected);
   await p.evaluate(() => selectCommunity(null));
   const done = p.getByRole("list", { name: "Done" });
+  await expandDone(p);
   await done.getByRole("button", { name: "Edit: New title" }).click();
   await p.getByRole("textbox").fill("From Personal");
   await p.keyboard.press("Enter");
@@ -1172,6 +1279,7 @@ test("edit title in Global preserves the original community, latest fields and o
   assert.equal(await done.getByRole("link").textContent(), "From Personal");
   assert.equal(await done.locator("button:focus").textContent(), "Edit");
   await p.evaluate(() => { unload(); load(); });
+  await expandDone(p);
   assert.deepEqual(await p.getByRole("link").allTextContents(), ["Another", "Field", "From Personal"]);
 });
 
@@ -1341,25 +1449,30 @@ test("edit title discards on context changes and rechecks before notification", 
 test("edit title survives the Done delay and follows the correct button", async t => {
   const p = await timedPage(t);
   const done = p.getByRole("list", { name: "Done" });
+  await p.getByRole("checkbox").check();
+  await p.clock.runFor(800);
+  await expandDone(p);
+  await p.evaluate(() => add("Notes", second));
+  const open = p.getByRole("list", { name: "To-do" });
   for (const action of ["Cancel", "Save", "Remove"]) {
-    await p.getByRole("checkbox").check();
-    if (action === "Remove") await p.getByRole("button", { name: /^Remove:/ }).focus();
+    await open.getByRole("checkbox").check();
+    if (action === "Remove") await open.getByRole("button", { name: /^Remove:/ }).focus();
     else {
-      await p.getByRole("button", { name: /^Edit:/ }).click();
+      await open.getByRole("button", { name: /^Edit:/ }).click();
       await p.getByRole("textbox").fill("Settled");
       if (action === "Save") await p.keyboard.press("Enter");
     }
     await p.clock.runFor(799);
-    assert.equal(await p.locator(".btl-done").count(), 0);
+    assert.equal(await done.getByRole("link").count(), 1);
     await p.clock.runFor(1);
-    await p.locator(".btl-done").waitFor();
+    await p.locator(".btl-done li").nth(1).waitFor();
     if (action === "Cancel") {
       assert.equal(await p.locator("form input:focus").inputValue(), "Settled");
       await p.keyboard.press("Escape");
     }
     assert.equal(await done.locator("button:focus").textContent(), action === "Remove" ? "Remove" : "Edit");
-    assert.equal(await done.getByRole("link").textContent(), action === "Cancel" ? "Review proof" : "Settled");
-    await done.getByRole("checkbox").click();
+    assert.equal(await done.getByRole("link").first().textContent(), action === "Cancel" ? "Notes" : "Settled");
+    await done.getByRole("checkbox").first().click();
     assert.equal(await p.getByRole("list", { name: "To-do" }).getByRole("checkbox").isChecked(), false);
   }
 });
