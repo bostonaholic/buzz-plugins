@@ -5,8 +5,10 @@ import { join } from "node:path";
 import { buildSync } from "esbuild";
 import { chromium } from "playwright";
 
-const [directory] = process.argv.slice(2);
-if (!directory) throw Error("Usage: node scripts/capture-todo-list.mjs frames/");
+const [directory, mode] = process.argv.slice(2);
+if (!directory || (mode && mode !== "--title-agent"))
+  throw Error("Usage: node scripts/capture-todo-list.mjs frames/ [--title-agent]");
+const titleAgent = mode === "--title-agent";
 const bundle = buildSync({
   entryPoints: ["scripts/todo-list-demo.js"],
   bundle: true, write: false, define: { "process.env.NODE_ENV": '"production"' },
@@ -28,11 +30,14 @@ try {
   await page.goto("https://example.org/");
   await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
   await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+  await page.evaluate(enabled => { window.titleAgent = enabled; }, titleAgent);
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   await page.evaluate(() => document.fonts.ready);
-  for (let i = 0; i < 600; i++) {
+  for (let i = 0; i < (titleAgent ? 780 : 600); i++) {
     if (i) await page.clock.runFor(Math.round(i * 1000 / 30) - Math.round((i - 1) * 1000 / 30));
     await page.evaluate(t => window.frameAt(t), i);
+    if (i === 655) await page.keyboard.press("ArrowRight");
+    if (i >= 660 && i < 684 && i % 3 === 0) await page.keyboard.type(" by noon"[(i - 660) / 3]);
     if (errors.length) throw Error(errors.join("\n"));
     await page.screenshot({ path: join(directory, String(i).padStart(4, "0") + ".png") });
     if (i % 90 === 0) console.log("Frame", i);

@@ -45,6 +45,11 @@ ctx.navigation.open = async target => {
 };
 showList(false);
 apply(ctx);
+if (window.titleAgent) {
+  chat();
+  activateAgent();
+  $("aside div:last-child p").textContent = "Could you approve the release notes before we publish?";
+}
 const [action] = window.actions;
 const message = { ...messages.get(second).target, content: $("aside div:last-child p").textContent };
 $("#menu").onclick = () => {
@@ -69,11 +74,19 @@ window.frameAt = async frame => {
     $("small").textContent = "Added to To-Do List · " + item.title;
   }
   if (frame === 45) $("aside div:last-child").hidden = false;
-  if (frame === 130 && $('[role="dialog"] input').value !== message.content) throw Error("Wrong suggestion");
+  if (frame === 140 && window.titleAgent) {
+    if (wakes.length !== 1 || wakes[0].wake.channel !== "dm" ||
+        $('[role="dialog"] input').placeholder !== "Asking Scout…") throw Error("Missing title request");
+    await suggest("Approve release notes");
+  }
+  if (frame === 155 && window.titleAgent && $('[role="dialog"] input').value !== "Approve release notes")
+    throw Error("Missing agent suggestion");
+  if (frame === 130 && !window.titleAgent && $('[role="dialog"] input').value !== message.content) throw Error("Wrong suggestion");
   if (frame === 170 && ($('[role="dialog"]') || action.matches(message, relay.session))) throw Error("Owner add failed");
   const actions = [[80, $("#menu")], [115, $("#action")], [165, $('button[type="submit"]')],
     [205, tab], [260, $("li:last-child")], [320, tab], [370, $("li:last-child input")],
     [450, $(".btl-toggle")], [540, $(".btl-toggle")]];
+  if (window.titleAgent) actions.push([630, $('li button:first-of-type')], [720, $('button[type="submit"]')]);
   for (const [end, target] of actions) {
     if (frame >= end - 32 && frame <= end) move(target, end - frame + 1);
     if (frame === end) document.elementFromPoint(x, y).click();
@@ -83,6 +96,10 @@ window.frameAt = async frame => {
   if (frame === 265 && $("aside").hidden) throw Error("Navigation failed");
   if (frame > 375 && frame < 405) { x -= 4; y += 3; }
   if ((frame > 455 && frame < 490) || (frame > 545 && frame < 580)) { x += 5; y += 2; }
+  if (frame > 722 && frame < 750) { x += 4; y += 2; }
+  if (frame === 770 && (wakes.length !== 1 || $('[role="dialog"]') || $(".btl-toggle").ariaExpanded !== "false" ||
+      $("li a").textContent !== "Approve release notes by noon" || (await list())[0].title !== "Approve release notes by noon"))
+    throw Error("Manual edit failed or requested another suggestion");
   cursor.style.left = x + "px";
   cursor.style.top = y + "px";
   if (frame === 393 && ($(".btl-toggle") || $(".btl-done") || !$("li:last-child input").checked))

@@ -12,10 +12,18 @@ function register(channelId, id) {
 }
 register(room, first);
 register(room, second);
+const rosterListeners = new Set();
+function channelQueries(roster) {
+  return {
+    get: id => roster.get(id),
+    list: () => ({ status: "ready", channels: [...roster.values()] }),
+    subscribeList(fn) { rosterListeners.add(fn); return () => rosterListeners.delete(fn); },
+  };
+}
 const relay = {
   viewer: "owner", origin: location.origin, status: "ready", scope: "one",
   session: {
-    channels: { get: id => channels.get(id) },
+    channels: channelQueries(channels),
     thread(channel, id, options) {
       if (!options.exact || channel !== context.channel) throw Error("Wrong lookup");
       window.views++;
@@ -25,7 +33,7 @@ const relay = {
 };
 function emptyCommunity(origin) {
   return { viewer: "owner", origin, status: "ready", scope: origin + ":owner",
-    session: { channels: { list: () => ({ channels: [] }) } } };
+    session: { channels: channelQueries(new Map()) } };
 }
 const other = emptyCommunity("https://example.net"), third = emptyCommunity("https://example.com");
 const communities = [relay, other, third], communityListeners = new Set();
@@ -44,6 +52,10 @@ const context = { channel: room };
 const actions = [];
 const h = react.createElement;
 const hostUI = {
+  SettingsGroup: ({ children }) => h("section", null, children),
+  Select: ({ options, label, value, variant, onValueChange }) =>
+    h("select", { value, "aria-label": label, "data-variant": variant, onChange: e => onValueChange(e.target.value) },
+      options.map(o => h("option", { key: o.value, value: o.value }, o.label))),
   RadioGroup({ options, value, onValueChange, "aria-label": label }) {
     return h("div", { role: "radiogroup", "aria-label": label },
       options.map(option => h("label", { key: option.value },
@@ -59,8 +71,8 @@ const hostUI = {
     error && h("span", { role: "alert" }, error)),
   Input: ({ value, onValueChange, maxLength, placeholder, "aria-label": label }) =>
     h("input", { value, maxLength, placeholder, "aria-label": label, onChange: e => onValueChange(e.target.value) }),
-  Button: ({ variant, type, form, onClick, children, "aria-label": label }) =>
-    h("button", { "data-variant": variant, type, form, onClick, "aria-label": label }, children),
+  Button: ({ variant, type, form, disabled, onClick, children, "aria-label": label }) =>
+    h("button", { "data-variant": variant, type, form, disabled, onClick, "aria-label": label }, children),
 };
 let root, badgeRoot, actionRoot, settingsRoot;
 function showSettings() {
@@ -72,6 +84,31 @@ function showAction(message, session = relay.session) {
   if (!action.matches(message, session)) throw Error("Unavailable action");
   actionRoot ??= createRoot(document.body.appendChild(document.createElement("div")));
   flushSync(() => actionRoot.render(h(action.component, { message, session, close: () => actionRoot.render(null) })));
+}
+const agentListeners = new Set(), running = [], agents = [], wakes = [];
+const agent = { key: "assistant", type: "example/guarded", pubkey: "agent", owner: "owner", name: "Scout", place: "here",
+  relay: "wss://" + location.host };
+const preference = "bostonaholic.todo-list.title-agent.v1:" + JSON.stringify(relay.viewer);
+function chooseAgent(value = agent.key) {
+  localStorage.setItem(preference, JSON.stringify({ version: 1, agentKey: value }));
+  window.dispatchEvent(new StorageEvent("storage", { key: preference }));
+}
+function chat(channelType = "dm", patch = {}, roster = channels) {
+  roster.set(patch.id ?? channelType, { id: channelType, channelType, visibility: "private",
+    members: [agent.pubkey, agent.owner], ...patch });
+}
+function activateAgent() {
+  running.push(agent);
+  chooseAgent();
+}
+function requestId(index = wakes.length - 1) {
+  return wakes[index].wake.text.split("\n")[1].slice("request_id: ".length);
+}
+async function suggest(title, options = {}) {
+  const sender = { ...client, key: agent.key, ...options.sender };
+  const request = { title, request_id: requestId(), ...options.args };
+  return JSON.parse(await tools.todo_list_suggest_title.call(sender,
+    { channel: wakes.at(-1).wake.channel, ...options.context }, request));
 }
 const ctx = {
   react, reflect: { get: () => undefined },
@@ -98,6 +135,15 @@ const ctx = {
   } },
   navigation: { async open(target) { opened.push(target); return { status: "opened" }; } },
   agents: {
+    snapshot: () => ({ running, agents }),
+    subscribe(fn) { agentListeners.add(fn); return () => agentListeners.delete(fn); },
+    types: () => [{ key: "example/guarded", supportsGuardedWake: true }, { key: "example/acp" }],
+    supportsGuardedWake: true,
+    wake(key, wake, guard) {
+      wakes.push({ key, wake, guard });
+      if (window.queueFull) throw Error("Queue full");
+      if (guard) return window.delivery?.promise ?? Promise.resolve({ status: "delivered" });
+    },
     addTool(tool) { tools[tool.name] = tool; },
     addInstructions(value) { instructions.push(value); },
   },
@@ -116,6 +162,9 @@ function unload() {
   pages.length = instructions.length = 0;
 }
 Object.assign(window, {
+  channelQueries, chat, preference, chooseAgent, activateAgent, agent, running, agents, wakes, requestId, suggest,
+  agentListeners, rosterListeners, notifyAgents: () => agentListeners.forEach(fn => fn()),
+  notifyRoster: () => rosterListeners.forEach(fn => fn()),
   other, third, selectCommunity, communityListeners, memberships, settings, showSettings,
   actions, showAction, hostUI, flushSync, ctx, client, context, relay, listeners, messages, channels, register, first, second, room, tools, pages,
   opened, instructions, unload, views: 0, notifyRelay: () => listeners.forEach(fn => fn()),
