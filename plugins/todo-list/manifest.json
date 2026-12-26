@@ -2,7 +2,43 @@
   "id": "bostonaholic.todo-list",
   "name": "Shared To-Do List",
   "apiVersion": 1,
-  "minBuzzVersion": "1.0.19",
+  "minBuzzVersion": "1.0.21",
   "description": "A to-do list you share with your agents. Each item has a short title and a link to a message.",
-  "discovery": { "category": "productivity", "tags": ["tasks", "agents"] }
+  "discovery": { "category": "productivity", "tags": ["tasks", "agents"] },
+  "host": {
+    "networkOrigins": [
+      "https://api.anthropic.com",
+      "https://api.openai.com",
+      "https://openrouter.ai",
+      "https://generativelanguage.googleapis.com",
+      "https://api.x.ai"
+    ],
+    "secrets": [
+      {
+        "id": "anthropic", "label": "Anthropic API key",
+        "origins": ["https://api.anthropic.com"], "header": "x-api-key", "scheme": "",
+        "methods": ["POST"], "pathPrefixes": ["/v1/"], "requestHeaders": ["anthropic-version"]
+      },
+      {
+        "id": "openai", "label": "OpenAI API key",
+        "origins": ["https://api.openai.com"], "header": "Authorization", "scheme": "Bearer",
+        "methods": ["POST"], "pathPrefixes": ["/v1/"]
+      },
+      {
+        "id": "openrouter", "label": "OpenRouter API key",
+        "origins": ["https://openrouter.ai"], "header": "Authorization", "scheme": "Bearer",
+        "methods": ["POST"], "pathPrefixes": ["/api/v1/"]
+      },
+      {
+        "id": "gemini", "label": "Google Gemini API key",
+        "origins": ["https://generativelanguage.googleapis.com"], "header": "Authorization", "scheme": "Bearer",
+        "methods": ["POST"], "pathPrefixes": ["/v1beta/openai/"]
+      },
+      {
+        "id": "xai", "label": "xAI API key",
+        "origins": ["https://api.x.ai"], "header": "Authorization", "scheme": "Bearer",
+        "methods": ["POST"], "pathPrefixes": ["/v1/"]
+      }
+    ]
+  }
 }

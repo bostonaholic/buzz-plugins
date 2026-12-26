@@ -44,6 +44,13 @@ const context = { channel: room };
 const actions = [];
 const h = react.createElement;
 const hostUI = {
+  SettingsGroup: ({ children }) => h("section", null, children),
+  SwitchPreferenceRow: ({ checked, label, description, onCheckedChange }) =>
+    h("div", null, h("input", { role: "switch", type: "checkbox", checked, "aria-label": label,
+      onChange: e => onCheckedChange(e.target.checked) }), description),
+  Select: ({ options, label, value, onValueChange }) =>
+    h("select", { value, "aria-label": label, onChange: e => onValueChange(e.target.value) },
+      options.map(o => h("option", { key: o.value, value: o.value }, o.label))),
   RadioGroup({ options, value, onValueChange, "aria-label": label }) {
     return h("div", { role: "radiogroup", "aria-label": label },
       options.map(option => h("label", { key: option.value },
@@ -59,8 +66,8 @@ const hostUI = {
     error && h("span", { role: "alert" }, error)),
   Input: ({ value, onValueChange, maxLength, placeholder, "aria-label": label }) =>
     h("input", { value, maxLength, placeholder, "aria-label": label, onChange: e => onValueChange(e.target.value) }),
-  Button: ({ variant, type, form, onClick, children, "aria-label": label }) =>
-    h("button", { "data-variant": variant, type, form, onClick, "aria-label": label }, children),
+  Button: ({ variant, type, form, disabled, onClick, children, "aria-label": label }) =>
+    h("button", { "data-variant": variant, type, form, disabled, onClick, "aria-label": label }, children),
 };
 let root, badgeRoot, actionRoot, settingsRoot;
 function showSettings() {
@@ -73,7 +80,40 @@ function showAction(message, session = relay.session) {
   actionRoot ??= createRoot(document.body.appendChild(document.createElement("div")));
   flushSync(() => actionRoot.render(h(action.component, { message, session, close: () => actionRoot.render(null) })));
 }
+const smart = {
+  statuses: {}, requests: [], checks: [], opened: [], cleared: [], outcome: "saved",
+  key: "bostonaholic.todo-list.summarizer.v1:" + JSON.stringify(relay.viewer),
+  config: { version: 1, enabled: true, provider: "anthropic", model: "claude-haiku-4-5" },
+  configure(patch = {}) {
+    localStorage.setItem(this.key, JSON.stringify({ ...this.config, ...patch }));
+    window.dispatchEvent(new StorageEvent("storage", { key: this.key }));
+  },
+  result: "Verify the invitation date",
+};
 const ctx = {
+  host: {
+    secrets: {
+      async status(slot) {
+        smart.checks.push(slot);
+        return smart.checkGate?.promise ?? smart.statuses[slot] ?? "missing";
+      },
+      entryButton(slot, { label, disabled, onResult }) {
+        return h("button", { disabled, onClick: () => {
+          if (smart.outcome === "saved") smart.statuses[slot] = "saved";
+          onResult({ outcome: smart.outcome });
+        } }, label);
+      },
+      async clear(slot) { smart.cleared.push(slot); smart.statuses[slot] = "missing"; },
+      async openSettings(slot) { smart.opened.push(slot); },
+    },
+    async request(request) {
+      smart.requests.push(request);
+      if (smart.gate) return smart.gate.promise;
+      const body = request.secretSlot === "anthropic" ? { content: [{ type: "text", text: smart.result }] } :
+        { choices: [{ message: { content: smart.result } }] };
+      return { status: 200, body: JSON.stringify(body) };
+    },
+  },
   react, reflect: { get: () => undefined },
   effect: start => cleanups.push(start()),
   communityReader: {
@@ -116,7 +156,7 @@ function unload() {
   pages.length = instructions.length = 0;
 }
 Object.assign(window, {
-  other, third, selectCommunity, communityListeners, memberships, settings, showSettings,
+  smart, other, third, selectCommunity, communityListeners, memberships, settings, showSettings,
   actions, showAction, hostUI, flushSync, ctx, client, context, relay, listeners, messages, channels, register, first, second, room, tools, pages,
   opened, instructions, unload, views: 0, notifyRelay: () => listeners.forEach(fn => fn()),
   add: async (title = "Review proof", message_id = first) =>
