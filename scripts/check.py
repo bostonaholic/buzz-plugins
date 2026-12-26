@@ -1,4 +1,4 @@
-"""Check public files and the single-module Buzz 1.0.19 package layout."""
+"""Check public files and the single-module Buzz package layout."""
 import argparse
 import base64
 from copy import deepcopy
@@ -68,15 +68,15 @@ def manifest(data):
             seen.add(" ".join(tag.lower().split()))
         require(len(tags) == len(seen), "duplicate tag")
     if data.get("host") is not None:
-        grants(data["host"])
+        grants(data["host"], version)
     return key
 
 
-def grants(host):
+def grants(host, version):
     flags = set("mcp files managedFiles publicImages publicPages webhookGateway deviceSettingWrites".split())
     lists = set("agentHooks agentExecution agentPromptSections networkOrigins commands processes".split())
     require(isinstance(host, dict) and host.keys() <= flags | lists | {
-        "fileWrites", "privateFolders", "federatedIdentity"}, "unknown host grant")
+        "fileWrites", "privateFolders", "federatedIdentity", "secrets"}, "unknown host grant")
     require(host.get("fileWrites", False) is False and host.get("privateFolders", []) == [],
             "bundled-only host grant")
     for name in flags & host.keys():
@@ -108,6 +108,10 @@ def grants(host):
                 }
             """], input=json.dumps(values), text=True)
             require(result.returncode == 0, "invalid HTTPS origin")
+    if "secrets" in host:
+        require(version and tuple(map(int, version.split("."))) >= (1, 0, 21),
+                "host.secrets requires minBuzzVersion 1.0.21 or later")
+        secret_slots(host["secrets"], host.get("networkOrigins", []))
     identity = host.get("federatedIdentity")
     if identity is not None:
         require(isinstance(identity, dict) and identity.keys() == {"authority", "operations"}
@@ -120,6 +124,44 @@ def grants(host):
                     and op["method"] in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")
                     and label(op["path"], 2048) and op["path"].startswith("/")
                     and not re.search(r"[%\\?#\s]|//|/\.{1,2}(?:/|$)", op["path"]), "invalid operation")
+
+
+# Buzz plugin-manager/src/secret_slots.rs. Base request headers need no declaration.
+HTTP_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9!#$%&'*+.^_|~\x60-]*")
+DENIED_HEADERS = set("""accept-encoding authorization connection content-length cookie forwarded host
+    if-range keep-alive range te trailer transfer-encoding upgrade via x-api-key x-method-override x-real-ip""".split())
+DENIED_PREFIXES = ("proxy-", "x-forwarded-", "x-http-method", "x-original-", "x-rewrite-")
+
+
+def secret_slots(slots, origins):
+    require(isinstance(slots, list) and len(slots) <= 16, "invalid secret slots")
+    ids, labels = set(), set()
+    required = {"id", "label", "origins", "header", "scheme"}
+    for slot in slots:
+        require(isinstance(slot, dict) and required <= slot.keys() <= required | {
+            "methods", "pathPrefixes", "requestHeaders"}, "invalid secret fields")
+        key, name, header, scheme = (slot[k] for k in ("id", "label", "header", "scheme"))
+        require(identifier(key) and key not in ids and label(name, 80) and name == name.strip()
+                and all(unicodedata.category(c) != "Cc" for c in name) and name not in labels,
+                "invalid or duplicate secret id or label")
+        ids.add(key)
+        labels.add(name)
+        require(isinstance(header, str) and header.isascii() and header.lower() in ("authorization", "x-api-key")
+                and isinstance(scheme, str) and len(scheme) <= 32 and HTTP_TOKEN_PATTERN.fullmatch(scheme),
+                "invalid secret header or scheme")
+        for field in ("origins", "methods", "pathPrefixes", "requestHeaders"):
+            values = slot.get(field, [])
+            require(isinstance(values, list) and len(values) <= 16 and all(isinstance(v, str) for v in values)
+                    and len(values) == len(set(values)), f"invalid secret {field}")
+        require(slot["origins"] and set(slot["origins"]) <= set(origins), "invalid secret origins")
+        require(set(slot.get("methods", [])) <= {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"},
+                "invalid secret methods")
+        for path in slot.get("pathPrefixes", []):
+            require(path.startswith("/") and path.endswith("/") and re.fullmatch(r"[!-~]{1,256}", path)
+                    and not re.search(r"[%\\?#;]|//|/\.{1,2}/", path), "invalid secret path prefix")
+        for field in slot.get("requestHeaders", []):
+            require(field and HTTP_TOKEN_PATTERN.fullmatch(field) and field == field.lower() and field not in DENIED_HEADERS
+                    and not field.startswith(DENIED_PREFIXES), "invalid secret request header")
 
 
 def program(item, command):
@@ -170,7 +212,7 @@ def program(item, command):
 
 
 def serialized_manifest(data):
-    """Match the 1.0.19 serde defaults and omitted fields for byte counting."""
+    """Match the Buzz serde defaults and omitted fields for byte counting."""
     result = {k: v for k, v in data.items() if v is not None}
     if "discovery" in result:
         result["discovery"] = {k: v for k, v in data["discovery"].items()
@@ -179,6 +221,10 @@ def serialized_manifest(data):
         host = {k: deepcopy(v) for k, v in data["host"].items() if v}
         host.setdefault("networkOrigins", [])
         host.setdefault("commands", [])
+        for slot in host.get("secrets", []):
+            for key in ("methods", "pathPrefixes", "requestHeaders"):
+                if not slot.get(key):
+                    slot.pop(key, None)
         for group in ("commands", "processes"):
             for program in host.get(group, []):
                 for key in list(program):

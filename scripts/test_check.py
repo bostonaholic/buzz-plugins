@@ -39,6 +39,51 @@ class Checks(unittest.TestCase):
             with self.subTest(host=host), self.assertRaises(ValueError):
                 manifest(VALID | {"host": host})
 
+    def test_secret_slots(self):
+        origin = "https://example.org"
+        slot = dict(id="api-key", label="Example key", origins=[origin], header="Authorization", scheme="Bearer")
+
+        def declaration(slots, version="1.0.21"):
+            return dict(VALID, minBuzzVersion=version, host=dict(networkOrigins=[origin], secrets=slots))
+
+        manifest(declaration([slot, dict(slot, id="other", label="Other", header="X-API-Key", scheme="",
+                                        methods=["POST"], pathPrefixes=["/", "/api/v1/"], requestHeaders=["version"])]))
+        many = [dict(slot, id=f"key-{i}", label=str(i)) for i in range(17)]
+        manifest(declaration(many[:16], "1.0.100"))
+        for version in [None, "1.0.9", "1.0.20", "0.9.99"]:
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "1.0.21"):
+                manifest(declaration([], version))
+        for slots in [None, {}, many, [None], [{}], [slot, dict(slot, id="second")],
+                      [slot, dict(slot, label="Second")]]:
+            with self.subTest(slots=slots), self.assertRaisesRegex(ValueError, "secret"):
+                manifest(declaration(slots))
+        data = declaration([dict(slot, methods=[], pathPrefixes=[], requestHeaders=[])])
+        self.assertEqual(serialized_manifest(data)["host"]["secrets"], [slot])
+        self.assertNotIn("secrets", serialized_manifest(declaration([]))["host"])
+
+    def test_invalid_secret_fields(self):
+        origin = "https://example.org"
+        slot = dict(id="key", label="Example", origins=[origin], header="x-api-key", scheme="")
+        invalid = {
+            "extra": [False], "id": ["a..b", "1key", "Key", "k"*81],
+            "label": ["", " lead", "end ", "a\x7fb", "界"*27],
+            "origins": [[], ["https://example.net"], [origin, origin], [None]],
+            "header": ["cookie", "x-api-Key", None], "scheme": ["a b", "a"*33, "a:", 1],
+            "methods": [["post"], ["TRACE"], ["GET", "GET"], None],
+            "pathPrefixes": [["/p"+str(i)+"/" for i in range(17)], ["/", "/"]] +
+                            [[path] for path in ("p/", "/p", "//", "/a/../", "/./", "/%20/", "/;/",
+                                                "/?/", "/#/", "/\\/", "/ /", "/界/", "/"+"a"*255+"/")],
+            "requestHeaders": [[str(i) for i in range(17)], ["a", "a"], [{}]] +
+                              [[name] for name in ("", "X-test", "a:b", "cookie", "range", "if-range",
+                                "authorization", "x-api-key", "x-http-method-override", "proxy-test",
+                                "x-forwarded-for", "x-original-url", "x-rewrite-url", "host", "via")],
+        }
+        for key, cases in invalid.items():
+            for value in cases:
+                host = dict(networkOrigins=[origin], secrets=[slot | {key: value}])
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, "secret"):
+                    manifest(dict(VALID, minBuzzVersion="1.0.21", host=host))
+
     def test_package(self):
         with TemporaryDirectory() as root:
             folder = Path(root)
