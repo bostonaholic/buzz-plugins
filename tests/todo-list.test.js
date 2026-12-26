@@ -343,7 +343,7 @@ test("Global survives reload with host controls and rechecks membership before e
   assert.equal(await p.evaluate(() => {
     const key = "bostonaholic.todo-list.store.v1:" + JSON.stringify([relay.viewer, relay.origin]);
     memberships.shift();
-    document.querySelector("li button").click();
+    document.querySelector('li button[aria-label^="Remove:"]').click();
     document.querySelector("li a").click();
     return !opened.length && JSON.parse(localStorage.getItem(key)).items.length === 1;
   }), true);
@@ -365,7 +365,7 @@ test("Global drops a removed community even while its selected relay is ready", 
     memberships.splice(1, 1);
     const items = await list();
     document.querySelector("li a").click();
-    document.querySelector("li button").click();
+    document.querySelector('li button[aria-label^="Remove:"]').click();
     communityListeners.forEach(fn => fn());
     return [ctx.relay.snapshot().status, items, opened.length, localStorage.getItem(key) === original,
       actions[0].matches(messages.get(second).target, other.session)];
@@ -420,7 +420,7 @@ test("stale Global rows cannot open or change items after opt-out before the sto
     localStorage.setItem("bostonaholic.todo-list.settings.v1:" + JSON.stringify(relay.viewer),
       JSON.stringify({ scope: "community" }));
     document.querySelector("li a").click();
-    document.querySelector("li button").click();
+    document.querySelector('li button[aria-label^="Remove:"]').click();
     return [opened.length, localStorage.getItem(key) === original];
   }), [0, true]);
 });
@@ -489,25 +489,25 @@ test("the title and row padding open the message while controls stay independent
   assert.deepEqual(await p.evaluate(() => opened.map(target => target.messageId)), ["a".repeat(64), "a".repeat(64)]);
   await row.getByRole("checkbox").check();
   assert.equal(await title.evaluate(el => getComputedStyle(el).textDecorationLine), "line-through");
-  await row.getByRole("button").click();
+  await row.getByRole("button", { name: /^Remove:/ }).click();
   assert.deepEqual(await p.evaluate(() => [opened.length, store().items.length]), [2, 0]);
 });
 
 test("row supports keyboard navigation and separate touch targets", async t => {
   const p = await pageFor(t, { hasTouch: true, viewport: { width: 320, height: 568 } });
   await p.evaluate(() => add());
-  for (const target of ["label", "a", "button"]) {
+  for (const target of ["label", "a", 'button[aria-label^="Edit:"]', 'button[aria-label^="Remove:"]']) {
     const box = await p.locator("li " + target).boundingBox();
     assert.ok(box.width >= 44 && box.height >= 44, target);
     await p.keyboard.press("Tab");
-    assert.equal(await p.evaluate(() => document.activeElement.tagName), target === "label" ? "INPUT" : target.toUpperCase());
+    assert.equal(await p.locator("li " + target).evaluate(el => el.contains(document.activeElement)), true);
     assert.equal(await p.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), "solid");
     if (target === "a") await p.keyboard.press("Enter");
   }
   assert.equal(await p.evaluate(() => opened.length), 1);
   await p.locator("li label").tap({ position: { x: 4, y: 4 } });
   assert.equal(await p.getByRole("checkbox").isChecked(), true);
-  await p.getByRole("button").tap();
+  await p.getByRole("button", { name: /^Remove:/ }).tap();
   assert.deepEqual(await p.evaluate(() => [opened.length, store().items.length]), [1, 0]);
 });
 
@@ -525,9 +525,9 @@ test("owner check, uncheck, navigation, failure and removal focus", async t => {
   await p.getByRole("link").click();
   await p.locator("li [role=alert]").waitFor();
   await p.evaluate(() => add("Notes", second));
-  await p.getByRole("button").first().click();
+  await p.getByRole("button", { name: /^Remove:/ }).first().click();
   assert.equal(await p.evaluate(() => document.activeElement.type), "checkbox");
-  await p.getByRole("button").click();
+  await p.getByRole("button", { name: /^Remove:/ }).click();
   assert.deepEqual(await p.evaluate(() => [store().items, document.activeElement.tagName]), [[], "H1"]);
 });
 
@@ -675,7 +675,7 @@ test("stale owner actions cannot modify the previous account before relay notifi
     const raw = localStorage.getItem(localStorage.key(0));
     relay.viewer = "other";
     document.querySelector("input").click();
-    document.querySelector("button").click();
+    document.querySelector('li button[aria-label^="Remove:"]').click();
     return localStorage.getItem(localStorage.key(0)) === raw;
   }), true);
 });
@@ -712,7 +712,7 @@ test("invalid stored records block reads and writes without changing raw data", 
 test("fallback styles leave host button styling intact", async t => {
   const p = await pageFor(t);
   await p.evaluate(() => add());
-  assert.equal(await p.getByRole("button").getAttribute("class"), "btl-button");
+  assert.equal(await p.getByRole("button", { name: /^Remove:/ }).getAttribute("class"), "btl-button");
   await p.addStyleTag({ content: ".host { padding: 12px; font-size: 18px }" });
   await p.evaluate(() => {
     unload();
@@ -872,9 +872,9 @@ test("Done renders immediately on reload and storage events, with navigation and
     dispatchEvent(new StorageEvent("storage", { key }));
   });
   assert.equal(await done.getByRole("checkbox").count(), 2);
-  await done.getByRole("button").first().click();
+  await done.getByRole("button", { name: /^Remove:/ }).first().click();
   assert.equal(await done.locator("input:focus").count(), 1);
-  await done.getByRole("button").click();
+  await done.getByRole("button", { name: /^Remove:/ }).click();
   assert.equal(await p.locator("h1:focus").count(), 1);
   await p.getByText("No to-dos yet").waitFor();
 });
@@ -908,7 +908,7 @@ test("Done timers clear on cancellation, removal, account changes and unload", a
     assert.equal(await p.evaluate(() => pendingMoves.size), 1);
     if (action === "uncheck") await p.getByRole("checkbox").uncheck();
     else if (action === "remove") {
-      await p.getByRole("button").click();
+      await p.getByRole("button", { name: /^Remove:/ }).click();
       await p.evaluate(() => add());
     } else if (action === "unload") await p.evaluate(() => unload());
     else {
@@ -944,7 +944,7 @@ test("message action checks session, delivery and open duplicates", async t => {
   });
   await p.getByRole("checkbox").check();
   await p.getByRole("checkbox").uncheck();
-  await p.getByRole("button").click();
+  await p.getByRole("button", { name: /^Remove:/ }).click();
   assert.deepEqual(await p.evaluate(() => { stop(); return availability; }), [false, true, false, true]);
 });
 
@@ -1071,5 +1071,295 @@ test("forced colors use the same system colors on Add and Cancel", async t => {
       }));
     assert.deepEqual(add, cancel);
     assert.notEqual(add[0], add[1]);
+  }
+});
+
+for (const host of [true, false]) {
+  test("edit title via " + (host ? "host controls" : "HTML fallbacks"), async t => {
+    const p = await dialogPage(t, host);
+    const original = await p.evaluate(async () => { await add(); return store(); });
+    const edit = p.getByRole("button", { name: /^Edit:/ });
+    const dialog = p.getByRole("dialog", { name: "Edit title" });
+    const input = dialog.getByRole("textbox", { name: "Title" });
+    const save = dialog.getByRole("button", { name: "Save" });
+    await edit.press("Enter");
+    assert.equal(await p.locator("section.btl").evaluate(el => el.inert), !host);
+    assert.equal(await input.evaluate(el => el === document.activeElement &&
+      el.value.slice(el.selectionStart, el.selectionEnd)), "Review proof");
+    if (host) {
+      assert.equal(await dialog.getAttribute("data-size"), "compact");
+      assert.equal(await save.getAttribute("data-variant"), "prominent");
+      assert.equal(await dialog.locator(".host-field").count(), 1);
+    } else {
+      await p.keyboard.press("Shift+Tab");
+      assert.equal(await save.evaluate(el => el === document.activeElement), true);
+      await p.keyboard.press("Tab");
+      assert.equal(await input.evaluate(el => el === document.activeElement), true);
+    }
+    for (const invalid of ["  ", "a\u2028b", "\u200b", "😀".repeat(61)]) {
+      await input.fill(invalid);
+      await save.click();
+      assert.match(await dialog.getByRole("alert").innerText(), /one line of 1 to 60/);
+      assert.equal(await input.evaluate(el => el === document.activeElement), true);
+      assert.deepEqual(await p.evaluate(() => store()), original);
+    }
+    const title = "😀".repeat(60);
+    await input.fill("  " + title + " ");
+    await input.press("Enter");
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await p.locator("section.btl").evaluate(el => el.inert), false);
+    assert.equal(await edit.evaluate(el => el === document.activeElement && el.getAttribute("aria-label")), "Edit: " + title);
+    assert.equal(await p.getByRole("link").textContent(), title);
+    original.items[0].title = title;
+    assert.deepEqual(await p.evaluate(() => store()), original);
+    assert.deepEqual(await p.evaluate(async () => [opened.length, (await list())[0].title]), [0, title]);
+  });
+
+  test("cancel, dismiss and unchanged edit never write, host=" + host, async t => {
+    const p = await dialogPage(t, host);
+    await p.evaluate(async () => {
+      await add();
+      window.writes = 0;
+      Storage.prototype.setItem = () => { writes++; };
+    });
+    const edit = p.getByRole("button", { name: "Edit: Review proof" });
+    for (const action of ["Escape", "Cancel", "Dismiss", "Save"]) {
+      await edit.click();
+      await p.getByRole("textbox").fill(action === "Save" ? " Review proof " : "Discard");
+      if (action === "Escape") await p.keyboard.press("Escape");
+      else if (action === "Dismiss") await p.locator(host ? '[role="dialog"]' : ".btl-backdrop").evaluate(el => el.click());
+      else await p.getByRole("button", { name: action, exact: true }).click();
+      await p.getByRole("dialog").waitFor({ state: "detached" });
+      assert.equal(await edit.evaluate(el => el === document.activeElement), true);
+      assert.equal(await p.evaluate(() => writes), 0);
+    }
+  });
+}
+
+test("edit title in Global preserves the original community, latest fields and order", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(async () => {
+    messages.get(first).target.threadRootId = second;
+    await add();
+    selectCommunity(other);
+    showSettings();
+    showAction({ ...messages.get(first).target, content: "Field" }, other.session);
+  });
+  await p.getByRole("button", { name: "Add", exact: true }).click();
+  await p.getByRole("radio", { name: "Global" }).check();
+  await p.getByRole("button", { name: "Edit: Review proof" }).click();
+  await p.getByRole("textbox").fill("New title");
+  const expected = await p.evaluate(async () => {
+    await add("Another", second);
+    window.bucket = c => "bostonaholic.todo-list.store.v1:" + JSON.stringify([c.viewer, c.origin]);
+    window.buckets = () => [relay, other].map(c => JSON.parse(localStorage.getItem(bucket(c))));
+    const [data] = buckets();
+    data.items[1].completed = true;
+    data.items.reverse();
+    localStorage.setItem(bucket(relay), JSON.stringify(data));
+    return buckets();
+  });
+  expected[0].items[0].title = "New title";
+  await p.getByRole("button", { name: "Save" }).click();
+  assert.deepEqual(await p.evaluate(() => buckets()), expected);
+  await p.evaluate(() => selectCommunity(null));
+  const done = p.getByRole("list", { name: "Done" });
+  await done.getByRole("button", { name: "Edit: New title" }).click();
+  await p.getByRole("textbox").fill("From Personal");
+  await p.keyboard.press("Enter");
+  expected[0].items[0].title = "From Personal";
+  assert.deepEqual(await p.evaluate(() => buckets()), expected);
+  assert.equal(await done.getByRole("link").textContent(), "From Personal");
+  assert.equal(await done.locator("button:focus").textContent(), "Edit");
+  await p.evaluate(() => { unload(); load(); });
+  assert.deepEqual(await p.getByRole("link").allTextContents(), ["Another", "Field", "From Personal"]);
+});
+
+test("edit title retries read and write failures with the same draft", async t => {
+  const p = await dialogPage(t, true);
+  await p.evaluate(() => add());
+  await p.getByRole("button", { name: /^Edit:/ }).click();
+  await p.getByRole("textbox").fill("Keep me");
+  const save = p.getByRole("button", { name: "Save" });
+  await p.evaluate(() => {
+    window.key = localStorage.key(0);
+    window.original = localStorage.getItem(key);
+    localStorage.setItem(key, "{");
+    dispatchEvent(new StorageEvent("storage", { key }));
+  });
+  await save.click();
+  const error = p.getByRole("dialog").getByRole("alert");
+  assert.match(await error.innerText(), /read the to-do list/);
+  assert.equal(await p.evaluate(() => localStorage.getItem(key)), "{");
+  await p.evaluate(() => {
+    localStorage.setItem(key, original);
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => { Storage.prototype.setItem = write; throw Error("full"); };
+  });
+  await save.click();
+  assert.match(await error.innerText(), /save the to-do list/);
+  assert.equal(await p.getByRole("textbox").inputValue(), "Keep me");
+  assert.equal(await p.evaluate(() => store().items[0].title), "Review proof");
+  await save.click();
+  assert.equal(await p.getByRole("link").textContent(), "Keep me");
+  assert.equal(await p.locator("li button:focus").textContent(), "Edit");
+});
+
+test("edit title closes on external deletion with or without a storage event", async t => {
+  const p = await pageFor(t);
+  for (const notify of [true, false]) {
+    await p.evaluate(() => add());
+    await p.getByRole("button", { name: /^Edit:/ }).click();
+    await p.getByRole("textbox").fill("Deleted");
+    await p.evaluate(notify => {
+      const key = localStorage.key(0);
+      localStorage.removeItem(key);
+      if (notify) dispatchEvent(new StorageEvent("storage", { key }));
+    }, notify);
+    if (!notify) await p.keyboard.press("Enter");
+    await p.getByRole("dialog").waitFor({ state: "detached" });
+    assert.equal(await p.getByRole("alert").innerText(), "This to-do was removed.");
+    assert.equal(await p.locator("h1:focus").count(), 1);
+    assert.equal(await p.evaluate(() => localStorage.length), 0);
+  }
+});
+
+test("stale Edit click cannot open the previous account’s title before notification", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(async () => { await add(); relay.viewer = "another"; });
+  await p.getByRole("button", { name: "Edit: Review proof" }).click();
+  assert.equal(await p.getByRole("dialog").count(), 0);
+  assert.equal(await p.getByRole("link").count(), 0);
+});
+
+for (const change of ["account", "relay"]) {
+  test("Global edit in Personal space rechecks the " + change + " before notification", async t => {
+    const p = await pageFor(t);
+    await p.evaluate(async () => { await add(); selectCommunity(null); showSettings(); });
+    await p.getByRole("radio", { name: "Global" }).check();
+    await p.getByRole("button", { name: /^Edit:/ }).click();
+    await p.getByRole("textbox").fill("Wrong context");
+    const original = await p.evaluate(change => {
+      if (change === "account") relay.viewer = "another";
+      else ctx.relay.snapshot = () => relay;
+      return { ...localStorage };
+    }, change);
+    await p.keyboard.press("Enter");
+    await p.getByRole("dialog").waitFor({ state: "detached" });
+    assert.deepEqual(await p.evaluate(() => ({ ...localStorage })), original);
+    assert.equal(await p.locator("h1:focus").count(), 1);
+    assert.equal(await p.getByRole("alert").count(), 0);
+  });
+}
+
+test("Global edit keeps the draft when reading the scope fails", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(async () => { await add(); showSettings(); });
+  await p.getByRole("radio", { name: "Global" }).check();
+  await p.getByRole("button", { name: /^Edit:/ }).click();
+  await p.getByRole("textbox").fill("Try again");
+  await p.evaluate(() => {
+    const get = Storage.prototype.getItem;
+    Storage.prototype.getItem = function (key) {
+      if (key.startsWith("bostonaholic.todo-list.settings.v1:")) {
+        Storage.prototype.getItem = get;
+        throw Error("Unavailable");
+      }
+      return get.call(this, key);
+    };
+  });
+  await p.keyboard.press("Enter");
+  assert.equal(await p.getByRole("dialog").count(), 1);
+  assert.match(await p.getByRole("alert").innerText(), /read the to-do list/);
+  assert.equal(await p.getByRole("textbox").inputValue(), "Try again");
+  assert.equal(await p.evaluate(async () => (await list())[0].title), "Review proof");
+  await p.getByRole("button", { name: "Save" }).click();
+  assert.equal(await p.evaluate(async () => (await list())[0].title), "Try again");
+});
+
+test("unchanged edit preserves another window’s newer title", async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => add());
+  await p.getByRole("button", { name: /^Edit:/ }).click();
+  await p.evaluate(() => {
+    const data = store();
+    data.items[0].title = "Other window";
+    localStorage.setItem(localStorage.key(0), JSON.stringify(data));
+  });
+  await p.getByRole("textbox").fill(" Review proof ");
+  await p.keyboard.press("Enter");
+  assert.equal(await p.evaluate(() => store().items[0].title), "Other window");
+  assert.equal(await p.getByRole("link").textContent(), "Other window");
+});
+
+test("edit title discards on context changes and rechecks before notification", async t => {
+  const p = await pageFor(t);
+  for (const change of ["account", "community", "session", "scope", "membership"]) {
+    for (const notify of [true, false]) {
+      await p.evaluate(async change => {
+        await add();
+        window.key = localStorage.key(0);
+        window.before = localStorage.getItem(key);
+        if (change === "membership" || change === "community") {
+          localStorage.setItem("bostonaholic.todo-list.settings.v1:" + JSON.stringify(relay.viewer), '{"scope":"global"}');
+          selectCommunity(other);
+        }
+      }, change);
+      await p.getByRole("button", { name: /^Edit:/ }).click();
+      await p.getByRole("textbox").fill("Wrong context");
+      await p.evaluate(({ change, notify }) => {
+        if (change === "account") relay.viewer = "another";
+        if (change === "session") relay.session = { ...relay.session };
+        if (change === "scope")
+          localStorage.setItem("bostonaholic.todo-list.settings.v1:" + JSON.stringify(relay.viewer), '{"scope":"global"}');
+        if (change === "membership") window.left = memberships.shift();
+        if (change === "community") {
+          const snapshot = ctx.communityReader.snapshot;
+          window.restore = () => { ctx.communityReader.snapshot = snapshot; };
+          ctx.communityReader.snapshot = () => ({ ...snapshot(), selected: third.origin });
+        }
+        if (notify) notifyRelay();
+      }, { change, notify });
+      if (!notify) await p.keyboard.press("Enter");
+      await p.getByRole("dialog").waitFor({ state: "detached" });
+      assert.equal(await p.locator("h1:focus").count(), 1, change);
+      assert.equal(await p.getByRole("alert").count(), 0, change);
+      assert.equal(await p.evaluate(() => localStorage.getItem(key) === before), true, change);
+      await p.evaluate(change => {
+        unload();
+        localStorage.clear();
+        relay.viewer = "owner";
+        if (change === "membership") memberships.unshift(left);
+        if (change === "community") restore();
+        selectCommunity(relay);
+        load();
+      }, change);
+    }
+  }
+});
+
+test("edit title survives the Done delay and follows the correct button", async t => {
+  const p = await timedPage(t);
+  const done = p.getByRole("list", { name: "Done" });
+  for (const action of ["Cancel", "Save", "Remove"]) {
+    await p.getByRole("checkbox").check();
+    if (action === "Remove") await p.getByRole("button", { name: /^Remove:/ }).focus();
+    else {
+      await p.getByRole("button", { name: /^Edit:/ }).click();
+      await p.getByRole("textbox").fill("Settled");
+      if (action === "Save") await p.keyboard.press("Enter");
+    }
+    await p.clock.runFor(799);
+    assert.equal(await p.locator(".btl-done").count(), 0);
+    await p.clock.runFor(1);
+    await p.locator(".btl-done").waitFor();
+    if (action === "Cancel") {
+      assert.equal(await p.locator("form input:focus").inputValue(), "Settled");
+      await p.keyboard.press("Escape");
+    }
+    assert.equal(await done.locator("button:focus").textContent(), action === "Remove" ? "Remove" : "Edit");
+    assert.equal(await done.getByRole("link").textContent(), action === "Cancel" ? "Review proof" : "Settled");
+    await done.getByRole("checkbox").click();
+    assert.equal(await p.getByRole("list", { name: "To-do" }).getByRole("checkbox").isChecked(), false);
   }
 });

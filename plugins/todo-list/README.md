@@ -9,10 +9,14 @@ title, then press Enter or choose **Add**. The action is hidden while that
 message has an open to-do.
 
 Open **To-Do List** in Buzz. Click a to-do item to open its message.
+Choose **Edit** on an open or completed item to change its title. Use one
+line of up to 60 characters. Press Enter or choose **Save** to keep it.
+Press Escape or choose **Cancel** to discard changes.
+
 Checked items move to **Done** after a brief delay. Uncheck an item to
 return it to the active list, or choose **Remove** to delete it immediately.
 The navigation badge shows how many to-dos remain undone and disappears at zero.
-Only you can complete or remove items.
+Only you can edit, complete or remove items.
 
 Your local agents use `todo_list_add` with a single-line title of up to
 60 characters and the ID of a message in their current channel.

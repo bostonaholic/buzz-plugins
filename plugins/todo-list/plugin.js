@@ -30,11 +30,17 @@ function settingsKey(viewer) {
   return "bostonaholic.todo-list.settings.v1:" + JSON.stringify(viewer);
 }
 
-function isGlobal(viewer) {
+function readScope(viewer) {
+  const raw = localStorage.getItem(settingsKey(viewer));
   try {
-    const value = JSON.parse(localStorage.getItem(settingsKey(viewer)));
+    const value = JSON.parse(raw);
     return value?.scope === "global" && Object.keys(value).length === 1;
   } catch { return false; }
+}
+
+function isGlobal(viewer) {
+  try { return readScope(viewer); }
+  catch { return false; }
 }
 
 function origin(id) {
@@ -48,7 +54,7 @@ function origin(id) {
   } catch { return; }
 }
 
-function read(key) {
+function storedItems(key) {
   const raw = localStorage.getItem(key);
   if (raw === null) return [];
   const data = JSON.parse(raw);
@@ -56,7 +62,11 @@ function read(key) {
       data.items.length > 500 || !data.items.every(validItem) ||
       new Set(data.items.map(i => i.id)).size !== data.items.length)
     throw Error("Invalid to-do list.");
-  return data.items.sort((a, b) => b.createdAt - a.createdAt);
+  return data.items;
+}
+
+function read(key) {
+  return storedItems(key).sort((a, b) => b.createdAt - a.createdAt);
 }
 
 function suggestedTitle(content) {
@@ -170,7 +180,7 @@ export function apply(ctx) {
   }
 
   function publish(value) {
-    snapshot = { ...value, owner: state };
+    snapshot = { ...value, owner: state, selected: ctx.communityReader.snapshot().selected };
     listeners.forEach(listener => listener());
   }
 
@@ -344,35 +354,56 @@ export function apply(ctx) {
 
   function AddDialog({ message, session, close }) {
     const [owner] = React.useState(current);
-    const formId = React.useId();
-    const [value, setValue] = React.useState(() => suggestedTitle(message.content));
-    const [error, setError] = React.useState("");
-    function submit(event) {
-      event.preventDefault();
+    function add(title) {
       if (owner !== current() || !available(message, session)) return close();
-      let title, latest;
-      try { title = shortTitle(value); }
-      catch (e) { return setError(e.message); }
+      let latest;
       try { latest = read(key); }
-      catch { return setError("Can't read the to-do list on this device."); }
+      catch { return "Can't read the to-do list on this device."; }
       const { channelId, id, threadRootId } = message;
       if (openItem(latest, channelId, id)) return close();
-      if (latest.length >= 500) return setError("To-do list is full. Remove items first.");
+      if (latest.length >= 500) return "To-do list is full. Remove items first.";
       try {
         const item = newItem(title, channelId, id, eventId(threadRootId) ? threadRootId : undefined);
         save([item, ...latest]);
-      } catch { return setError("Couldn’t save the to-do list on this device."); }
+      } catch { return "Couldn’t save the to-do list on this device."; }
       close();
     }
+    return h(TitleDialog, { initial: suggestedTitle(message.content), commit: add, close });
+  }
 
-    const props = { value, maxLength: 60, placeholder: "Short title", "aria-label": "Title" };
+  function selectTitle(form) {
+    const input = form?.querySelector("input");
+    input?.focus();
+    input?.select();
+  }
+
+  function TitleDialog({ initial, commit, close, edit }) {
+    const formId = React.useId();
+    const [value, setValue] = React.useState(initial);
+    const [error, setError] = React.useState("");
+    const title = edit ? "Edit title" : addTitle;
+    const action = edit ? "Save" : "Add";
+    function submit(event) {
+      event.preventDefault();
+      function fail(message) {
+        setError(message);
+        event.currentTarget.querySelector("input").focus();
+      }
+      let title;
+      try { title = shortTitle(value); }
+      catch (e) { return fail(e.message); }
+      const error = commit(title);
+      if (error) fail(error);
+    }
+
+    const props = { value, maxLength: edit ? undefined : 60, placeholder: "Short title", "aria-label": "Title" };
     const input = ui.Input ? h(ui.Input, { ...props, onValueChange: setValue }) :
-      h("input", { ...props, autoFocus: true, onChange: e => setValue(e.target.value) });
-    const form = h("form", { id: formId, onSubmit: submit }, ui.Field
+      h("input", { ...props, autoFocus: !edit, onChange: e => setValue(e.target.value) });
+    const form = h("form", { id: formId, ref: edit ? selectTitle : undefined, onSubmit: submit }, ui.Field
       ? h(ui.Field, { label: "Title", error }, input)
       : h("label", null, "Title", input, error && h("span", { role: "alert" }, error)));
-    const actions = [button("Cancel", () => close()), button("Add", undefined, "Add", formId)];
-    if (ui.Dialog) return h(ui.Dialog, { open: true, size: "compact", title: addTitle, actions,
+    const actions = [button("Cancel", () => close()), button(action, undefined, action, formId)];
+    if (ui.Dialog) return h(ui.Dialog, { open: true, size: "compact", title, actions,
       onOpenChange: open => { if (!open) close(); } }, form);
     function keyDown(event) {
       if (event.key === "Escape") close();
@@ -385,8 +416,8 @@ export function apply(ctx) {
       }
     }
     return h("div", { className: "btl-backdrop", onClick: e => { if (e.target === e.currentTarget) close(); } },
-      h("div", { className: "btl-dialog", role: "dialog", "aria-modal": true, "aria-label": addTitle, onKeyDown: keyDown },
-        h("strong", null, addTitle), form, h("footer", null, actions)));
+      h("div", { className: "btl-dialog", role: "dialog", "aria-modal": true, "aria-label": title, onKeyDown: keyDown },
+        h("strong", null, title), form, h("footer", null, actions)));
   }
 
   ctx.conversation.registerMessageAction({
@@ -406,7 +437,7 @@ export function apply(ctx) {
     return item.origin ? item.origin + "/" + item.id : item.id;
   }
 
-  function Row({ item, viewer, owner, change }) {
+  function Row({ item, viewer, owner, change, edit }) {
     const [failed, fail] = React.useState(false);
     const { title, completed, channelId, messageId, threadRootId } = item;
     async function open(event) {
@@ -430,6 +461,7 @@ export function apply(ctx) {
           style: { textDecoration: completed ? "line-through" : undefined } }, title),
         item.community && h("small", { dir: "auto" }, item.community),
         failed && h("div", { role: "alert" }, "Couldn’t open this message.")),
+      button("Edit", () => edit(item), "Edit: " + title),
       button("Remove", () => change(item), "Remove: " + title));
   }
 
@@ -443,9 +475,12 @@ export function apply(ctx) {
   }
 
   function Page() {
-    const { items, error, owner, viewer, global } = React.useSyncExternalStore(subscribe, () => snapshot);
+    const { items, error, owner, viewer, global, selected } = React.useSyncExternalStore(subscribe, () => snapshot);
+    const [editing, setEditing] = React.useState();
+    const [removed, setRemoved] = React.useState();
     const heading = React.useRef(), focus = React.useRef();
-    const settling = React.useMemo(() => new Map(), [owner, viewer, global]);
+    const context = React.useMemo(() => ({ owner, viewer, global, selected }), [owner, viewer, global, selected]);
+    const settling = React.useMemo(() => new Map(), [context]);
     const [, redraw] = React.useReducer(n => n + 1, 0);
     const open = items?.filter(i => !i.completed || settling.has(rowId(i)));
     const done = items?.filter(i => i.completed && !settling.has(rowId(i)));
@@ -456,18 +491,72 @@ export function apply(ctx) {
     React.useLayoutEffect(() => () => settling.forEach((_, id) => cancel(id)), [settling]);
     React.useLayoutEffect(() => {
       settling.forEach((_, id) => { if (!items?.some(i => rowId(i) === id && i.completed)) cancel(id); });
+      if (editing) {
+        if (editing.context !== context || (global && !communities(viewer).has(editing.item.origin))) discard();
+        else if (items && !items.some(i => rowId(i) === rowId(editing.item))) discard(true);
+        return;
+      }
       const target = focus.current;
       if (target === undefined) return;
       focus.current = undefined;
       const page = heading.current.parentElement;
-      if (typeof target === "string") return page.querySelector(target)?.focus();
+      if (typeof target === "string") return (page.querySelector(target) ?? heading.current).focus();
       const boxes = page.querySelectorAll("input");
       (boxes[target] ?? boxes[boxes.length - 1] ?? heading.current).focus();
     });
+    function rowSelector(id) {
+      return '[data-id="' + CSS.escape(id) + '"]';
+    }
     function follow(id) {
-      const row = '[data-id="' + id + '"]';
+      const row = rowSelector(id);
       const active = document.activeElement;
-      if (heading.current.parentElement.querySelector(row)?.contains(active)) focus.current = row + " " + active.tagName;
+      if (heading.current.parentElement.querySelector(row)?.contains(active)) {
+        const control = active.matches("button:last-child") ? "button:last-child" : active.tagName;
+        focus.current = row + " " + control;
+      }
+    }
+    function canEdit(item, globalScope) {
+      const now = active();
+      return viewer === currentViewer() && selected === ctx.communityReader.snapshot().selected &&
+        global === globalScope && (owner ? owner === current(now) : !now) &&
+        (!global || communities(viewer).has(item.origin));
+    }
+    function edit(item) {
+      if (!canEdit(item, isGlobal(viewer))) return load();
+      setRemoved(undefined);
+      setEditing({ item, context });
+    }
+    function close() {
+      focus.current = rowSelector(rowId(editing.item)) + " button:first-of-type";
+      setEditing(undefined);
+    }
+    function discard(deleted = false) {
+      focus.current = "h1";
+      setRemoved(deleted ? context : undefined);
+      setEditing(undefined);
+    }
+    function rename(title) {
+      const { item } = editing;
+      let targetKey, latest;
+      try {
+        if (editing.context !== context || !canEdit(item, readScope(viewer))) {
+          discard();
+          return load();
+        }
+        targetKey = storeKey(viewer, item.origin ?? owner.origin);
+        latest = storedItems(targetKey);
+      } catch { return "Can't read the to-do list on this device."; }
+      const match = latest.find(i => i.id === item.id);
+      if (!match) {
+        discard(true);
+        return load();
+      }
+      if (title !== item.title && title !== match.title) {
+        match.title = title;
+        try { save(latest, targetKey); }
+        catch { return "Couldn’t save the to-do list on this device."; }
+      } else load();
+      close();
     }
     function change(item, completed) {
       if (!canUse(item, viewer, owner)) return;
@@ -499,7 +588,7 @@ export function apply(ctx) {
 
     function list(rows, label, className) {
       return rows.length > 0 && h("ul", { className, "aria-label": label },
-        rows.map(item => h(Row, { key: rowId(item), item, viewer, owner, change })));
+        rows.map(item => h(Row, { key: rowId(item), item, viewer, owner, change, edit })));
     }
     let body;
     if (error) body = h("div", { role: "alert" }, error, button("Retry", load));
@@ -509,7 +598,11 @@ export function apply(ctx) {
     else if (!items.length) body = h("div", null, "No to-dos yet", h("p", null, "Your agents add review requests here."));
     else body = h(React.Fragment, null, list(open, "To-do", "ui-card"),
       done.length > 0 && h("h2", null, "Done"), list(done, "Done", "ui-card btl-done"));
-    return h("section", { className: "btl" }, h("h1", { tabIndex: -1, ref: heading }, "To-Do List"), body);
+    return h(React.Fragment, null,
+      h("section", { className: "btl", inert: !!editing && !ui.Dialog },
+        h("h1", { tabIndex: -1, ref: heading }, "To-Do List"),
+        removed === context && h("div", { role: "alert" }, "This to-do was removed."), body),
+      editing && h(TitleDialog, { edit: true, initial: editing.item.title, commit: rename, close }));
   }
 
   ctx.pages.register({ id: "main", title: "To-Do List", primary: true, component: Page, badge: Badge });
@@ -534,14 +627,19 @@ function styles() {
 .btl h2 { margin:20px 0 8px; font-size:13px; line-height:20px; font-weight:600 }
 .btl h2,.btl .btl-done { color:var(--text-subtle,GrayText) }
 .btl ul { margin:0; padding:0; list-style:none }
-.btl li { position:relative; cursor:pointer; display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center;
+.btl li { position:relative; cursor:pointer; display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; align-items:center;
   gap:8px; padding:12px 8px; font-size:15px; line-height:22px; overflow-wrap:anywhere }
 .btl li + li { border-top:1px solid var(--border-standard,GrayText) }
 .btl li:hover { background:var(--fill-subtle,transparent) }
 .btl li small { display:block; color:var(--text-subtle,GrayText) }
 .btl .btl-link { display:block; color:inherit; text-decoration:none }
 .btl .btl-link::after { content:""; position:absolute; inset:0 }
-.btl li > label,.btl li > :last-child { position:relative; z-index:1 }
+.btl li > label,.btl li > button { position:relative; z-index:1 }
+@media(max-width:400px) {
+  .btl li { grid-template-columns:auto minmax(0,1fr) auto }
+  .btl li > :is(label,div) { grid-row:span 2 }
+  .btl li > button { grid-column:3 }
+}
 .btl label { display:grid; place-items:center; cursor:pointer }
 .btl input { width:17px; height:17px; cursor:pointer }
 .btl .btl-button { color:var(--text-subtle,inherit); font-size:13px; line-height:20px; cursor:pointer;
@@ -554,7 +652,8 @@ function styles() {
 @media(forced-colors:active) {
   .btl-dialog { border:1px solid CanvasText }
   .btl-dialog .btl-button { color:ButtonText; background:ButtonFace; border:1px solid ButtonText }
-  .btl,.btl h2,.btl .btl-done,.btl .btl-button { color:CanvasText }
+  .btl,.btl h2,.btl .btl-done { color:CanvasText }
+  .btl .btl-button,.btl li > button { color:ButtonText }
   .btl .btl-link { color:LinkText }
   .btl :focus-visible { outline-color:Highlight }
 }`;
