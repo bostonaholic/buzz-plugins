@@ -1,0 +1,14 @@
+{
+  "id": "bostonaholic.ambition-scorecard",
+  "name": "Ambition Scorecard",
+  "apiVersion": 1,
+  "minBuzzVersion": "1.0.19",
+  "description": "Track repository SDLC evaluation scores, baseline deltas, unpinned actions, and remediation gaps.",
+  "discovery": {
+    "category": "developer-tools",
+    "tags": ["sdlc", "evals", "scorecard", "ci"]
+  },
+  "host": {
+    "files": true
+  }
+}

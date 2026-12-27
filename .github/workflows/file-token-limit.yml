@@ -1,0 +1,53 @@
+name: File token limit
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: file-token-limit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  file-token-limit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Limit changed files to 5,000 estimated tokens
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        shell: python
+        run: |
+          import os
+          import subprocess
+
+          # Compare blobs by exact path, without following symlinks or renames.
+          def sizes(revision):
+              tree = subprocess.check_output(["git", "ls-tree", "-rlz", revision])
+              result = {}
+              for entry in tree.split(b"\0"):
+                  if entry:
+                      header, path = entry.split(b"\t", 1)
+                      mode, kind, oid, size = header.split()
+                      if kind == b"blob":
+                          result[path] = int(size)
+              return result
+
+          # The first parent is the base used to build this PR merge.
+          parents = subprocess.check_output(["git", "show", "-s", "--format=%P", "HEAD"]).split()
+          base = sizes(parents[0] if len(parents) == 2 else os.environ["BASE"])
+          failed = False
+          for path, size in sizes("HEAD").items():
+              if size <= max(20_000, base.get(path, 0)):
+                  continue
+              if path.startswith(b"plugins/") and path.endswith((b"/demo.mp4", b"/demo-poster.png")):
+                  continue  # Media checked by scripts/check.py.
+              print(f"{path!r} exceeds the text budget at {size} bytes")
+              failed = True
+          raise SystemExit(failed)
