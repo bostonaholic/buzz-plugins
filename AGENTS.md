@@ -41,6 +41,8 @@ environment. Create it with `python3 -m venv .venv` and activate it with
 `git config core.hooksPath .githooks` once per clone. Git checks the staged
 files before commit and outgoing snapshots before push. This setting
 replaces any existing hooks path and applies to linked worktrees.
+Install zizmor for local tests and staged workflow, action or zizmor
+configuration changes.
 
 Use [buzz-plugin-authoring](.agents/skills/buzz-plugin-authoring/SKILL.md)
 and [buzz-plugin-demo](.agents/skills/buzz-plugin-demo/SKILL.md). Mirror

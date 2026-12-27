@@ -1,2 +1,4 @@
 #!/bin/sh
-exec /bin/sh scripts/validate.sh --staged
+set -eu
+/bin/sh scripts/validate.sh --staged
+exec /bin/sh scripts/check-zizmor.sh --staged

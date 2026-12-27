@@ -310,18 +310,14 @@ def synthetic_merge():
     # A PR checkout includes GitHub's temporary merge. Only that exact
     # two-parent HEAD can be exempt. Keep both parents in the log walk.
     if re.fullmatch(r"refs/pull/[0-9]+/merge", os.getenv("GITHUB_REF", "")):
-        row = subprocess.check_output(
-            ["git", "--no-replace-objects", "rev-list", "-1", "--parents", "HEAD"], cwd=ROOT
-        ).split()
+        row = git("rev-list", "-1", "--parents", "HEAD").split()
         if len(row) == 3 and os.getenv("GITHUB_SHA") in (None, row[0].decode()):
             return row[0]
 
 
 def check_history(extra=()):
-    raw = subprocess.check_output([
-        "git", "--no-replace-objects", "log", "--all", "--no-show-signature", "-z",
-        "--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B", *extra,
-    ], cwd=ROOT)
+    raw = git("log", "--all", "--no-show-signature", "-z",
+              "--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B", *extra)
     if not raw:
         return
     fields = raw.removesuffix(b"\0").split(b"\0")
@@ -460,6 +456,8 @@ def main():
     else:
         files = git("ls-files", "-co", "--exclude-standard", "-z")
         count = check_files(ROOT, files.decode().split("\0")[:-1])
+    if not args.staged and not args.pre_push:
+        subprocess.run([ROOT / "scripts/check-zizmor.sh"], cwd=ROOT, check=True)
     check_history(sorted(outgoing))
     print(f"Privacy and package checks passed ({count} plugins)")
 
