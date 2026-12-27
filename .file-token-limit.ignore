@@ -1,0 +1,10 @@
+# Exact repository paths, one per line.
+# npm-generated dependency graph
+package-lock.json
+# Existing oversized plugin modules must ship without imports.
+plugins/community-switcher/plugin.js
+plugins/github-thread-finder/plugin.js
+plugins/message-highlights/plugin.js
+plugins/todo-list/plugin.js
+# Frozen storage compatibility fixtures must remain in this test.
+tests/todo-list.test.js

@@ -42,11 +42,18 @@ jobs:
           # The first parent is the base used to build this PR merge.
           parents = subprocess.check_output(["git", "show", "-s", "--format=%P", "HEAD"]).split()
           base = sizes(parents[0] if len(parents) == 2 else os.environ["BASE"])
+          # Exact paths only. Read the committed blob without following symlinks.
+          rules = subprocess.check_output(["git", "show", "HEAD:.file-token-limit.ignore"])
+          exempt = {line for line in rules.splitlines() if line and not line.startswith(b"#")}
+          media = {b"demo.mp4", b"demo-poster.png", b"icon.png", b"icon.jpg"}
           failed = False
           for path, size in sizes("HEAD").items():
               if size <= max(20_000, base.get(path, 0)):
                   continue
-              if path.startswith(b"plugins/") and path.endswith((b"/demo.mp4", b"/demo-poster.png")):
+              if path in exempt:
+                  continue
+              parts = path.split(b"/")
+              if len(parts) == 3 and parts[0] == b"plugins" and parts[2] in media:
                   continue  # Media checked by scripts/check.py.
               print(f"{path!r} exceeds the text budget at {size} bytes")
               failed = True

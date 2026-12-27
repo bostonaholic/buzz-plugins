@@ -112,3 +112,47 @@ test("file refresh is atomic and stale reads cannot repopulate cleared data",asy
   await p.getByText("Import JSON",{exact:true}).click();
   assert.equal(await p.evaluate(()=>window.call("summary").then(s=>s.repo_count)),6);
 });
+
+test("one Reload Buzz dispatch reads each configured path once",async t=>{
+  const p = await setup(t);
+  const result = await p.evaluate(async ()=>{
+    const key = "bostonaholic.ambition-scorecard.config.v1:viewer";
+    localStorage.setItem(key,JSON.stringify({reportPath:"current",baselinePath:"prior",targetScore:80}));
+    window.dispatchEvent(new StorageEvent("storage",{key}));
+    const reads = [];
+    window.host.readFile = async path=>{
+      reads.push(path);
+      return new TextEncoder().encode(JSON.stringify(window.report(path==="prior")));
+    };
+    const pending = window.hooks.get("global")();
+    const handled = window.hooks.get("page")();
+    await pending;
+    return {reads,handled};
+  });
+  assert.deepEqual(result,{reads:["current","prior"],handled:true});
+});
+
+test("settings reflect paths and target saved in another window",async t=>{
+  const p = await setup(t);
+  await p.evaluate(()=>window.show(true));
+  await p.evaluate(()=>{
+    const key = "bostonaholic.ambition-scorecard.config.v1:viewer";
+    localStorage.setItem(key,JSON.stringify({reportPath:"new",baselinePath:"old",targetScore:93}));
+    window.dispatchEvent(new StorageEvent("storage",{key}));
+  });
+  assert.equal(await p.getByLabel("Target score").inputValue(),"93");
+  assert.equal(await p.getByLabel("Report path").inputValue(),"new");
+  assert.equal(await p.getByLabel("Baseline path").inputValue(),"old");
+});
+
+test("summary accepts omitted and null-prototype arguments without relaxing required fields",async t=>{
+  const p = await setup(t);
+  const counts = await p.evaluate(async ()=>{
+    const tool = window.tools.ambition_scorecard_summary;
+    return Promise.all([undefined,Object.create(null)].map(async args=>
+      JSON.parse(await tool.call({owner:"viewer"},{},args)).repo_count));
+  });
+  assert.deepEqual(counts,[6,6]);
+  await assert.rejects(p.evaluate(()=>window.tools.ambition_scorecard_repo.call({owner:"viewer"},{})));
+  await assert.rejects(p.evaluate(()=>window.call("summary",null)));
+});

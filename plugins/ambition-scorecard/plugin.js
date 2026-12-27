@@ -129,13 +129,22 @@ export function apply(ctx) {
       baseline: baselinePath ? await file(baselinePath) : state.baseline,
     }));
   }
+  // Reload Buzz notifies shortcuts and the visible page in the same dispatch.
+  let reloading;
+  function reload() {
+    if (!reloading) {
+      reloading = refresh() ?? Promise.resolve();
+      queueMicrotask(() => { reloading = undefined; });
+    }
+    return reloading;
+  }
   ctx.effect(() => {
     load();
     const sync = () => { if (viewer() !== state.id) load(); };
     const storage = e => { if (!e.key || e.key === key(state.id)) load(); };
     window.addEventListener("storage",storage);
     const stop = ctx.communityReader.subscribe(sync);
-    const off = ctx.shortcuts?.onReload?.(refresh);
+    const off = ctx.shortcuts?.onReload?.(reload);
     return () => { generation++; stop(); off?.(); window.removeEventListener("storage",storage); };
   });
 
@@ -147,7 +156,8 @@ export function apply(ctx) {
       async call(client, context, args) {
         client.signal?.throwIfAborted();
         check(state.id && client.owner === state.id && state.id === viewer());
-        check(args && Object.getPrototypeOf(args) === Object.prototype);
+        if (args === undefined && !required.length) args = {};
+        check(args && [null, Object.prototype].includes(Object.getPrototypeOf(args)));
         check(Object.keys(args).every(k => Object.hasOwn(properties,k)) && required.every(k => Object.hasOwn(args,k)));
         if (name !== "record" && !state.latest) throw Error("No scorecard loaded.");
         return JSON.stringify(run(args,metrics(state)));
@@ -249,7 +259,7 @@ border-radius:8px;padding:7px 10px;min-height:38px;box-sizing:border-box;min-wid
   }
   function Settings() {
     const s = useData();
-    return s.id && h(SettingsForm,{key:s.id,s});
+    return s.id && h(SettingsForm,{key:JSON.stringify([s.id,s.reportPath,s.baselinePath,s.targetScore]),s});
   }
   function Row({r}) {
     const [note,set] = React.useState("");
@@ -279,7 +289,7 @@ border-radius:8px;padding:7px 10px;min-height:38px;box-sizing:border-box;min-wid
     return h(Portfolio,{key:s.id,s,navigation});
   }
   function Portfolio({s,navigation}) {
-    React.useEffect(()=>navigation?.onReload?.(()=>{ refresh(); return true; }),[navigation]);
+    React.useEffect(()=>navigation?.onReload?.(()=>{ reload(); return true; }),[navigation]);
     const m = metrics(s);
     const [query,search] = React.useState("");
     const [selected,stack] = React.useState("All stacks");
