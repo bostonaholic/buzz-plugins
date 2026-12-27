@@ -1,18 +1,21 @@
 #!/bin/sh
 # Exercise the index without changing this checkout or creating test commits.
 set -eu
-check="$(git rev-parse --show-toplevel)/scripts/check-zizmor.sh"
+root=$(git rev-parse --show-toplevel)
+check="$root/scripts/check-zizmor.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-git clone -q --shared --no-checkout . "$tmp/repo"
+git clone -q --shared --no-checkout "$root" "$tmp/repo"
 cd "$tmp/repo"
 git restore --source=HEAD --staged --worktree -- .github/workflows
 echo ok > note.txt
 git add note.txt
-PATH=/usr/bin:/bin "$check" --staged
+PATH=/usr/bin:/bin "$check" --staged >"$tmp/output" 2>&1
+[ ! -s "$tmp/output" ]
 
 git rm -qr .github/workflows
-PATH=/usr/bin:/bin "$check" --staged
+PATH=/usr/bin:/bin "$check" --staged >"$tmp/output" 2>&1
+[ ! -s "$tmp/output" ]
 
 mkdir -p .github/workflows
 file=.github/workflows/example.yml

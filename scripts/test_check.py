@@ -263,7 +263,7 @@ class Checks(unittest.TestCase):
             for folder in [".agents/skills", ".claude/skills", ".claude/hooks", ".githooks"]:
                 shutil.copytree(source / folder, root / folder)
             (root / "scripts").mkdir()
-            for file in [".claude/settings.json", "scripts/validate.sh"]:
+            for file in [".claude/settings.json", "scripts/validate.sh", "scripts/check-zizmor.sh"]:
                 shutil.copy(source / file, root / file)
             check_tools(root)
             for file, replacement in [
@@ -271,6 +271,7 @@ class Checks(unittest.TestCase):
                 (".agents/skills/buzz-plugin-authoring/SKILL.md", b""),
                 (".claude/settings.json", b"{}"),
                 (".claude/hooks/check-plugin-demo.mjs", b"invalid syntax here"),
+                ("scripts/check-zizmor.sh", b"if"),
             ]:
                 path = root / file
                 original = path.read_bytes()
@@ -278,8 +279,14 @@ class Checks(unittest.TestCase):
                 with self.subTest(file=file), self.assertRaises(ValueError):
                     check_tools(root)
                 path.write_bytes(original)
-            (root / ".githooks/pre-commit").chmod(0o644)
-            with self.assertRaisesRegex(ValueError, "chmod"):
+            for file in [".githooks/pre-commit", "scripts/check-zizmor.sh"]:
+                path = root / file
+                path.chmod(0o644)
+                with self.subTest(file=file), self.assertRaisesRegex(ValueError, "chmod"):
+                    check_tools(root)
+                path.chmod(0o755)
+            (root / "scripts/check-zizmor.sh").unlink()
+            with self.assertRaisesRegex(ValueError, "check-zizmor"):
                 check_tools(root)
             (root / ".claude/hooks/pre-commit-guard.mjs").unlink()
             with self.assertRaisesRegex(ValueError, "PreToolUse"):

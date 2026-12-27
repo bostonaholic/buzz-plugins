@@ -14,7 +14,7 @@ function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), "buzz hooks "));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   for (const name of [
-    ".gitignore", ".agents/skills", ".claude/hooks", ".claude/settings.json", ".claude/skills",
+    ".gitignore", ".github/workflows", ".agents/skills", ".claude/hooks", ".claude/settings.json", ".claude/skills",
     ".githooks", "scripts/validate.sh", "scripts/check-zizmor.sh", "scripts/check.py", "scripts/module.mjs", plugin,
     "node_modules/acorn", "node_modules/acorn-walk",
   ]) cpSync(join(root, name), join(cwd, name), { recursive: true });
@@ -107,7 +107,7 @@ test("hooks reject malformed input, missing tools and validator errors", t => {
 
 test("Git checks staged and outgoing blobs independently of the working copy", t => {
   const { git, run, file } = fixture(t);
-  git("add", ".");
+  git("add", ".", ":!.github/workflows");
   const valid = git("write-tree");
   git("rm", "--cached", plugin + "/demo.mp4");
   const missing = git("write-tree");
@@ -126,4 +126,29 @@ test("Git checks staged and outgoing blobs independently of the working copy", t
   const result = push(valid);
   assert.equal(result.status, 0, result.stderr);
   denied(run("/bin/sh", [".githooks/pre-commit"], "", { PATH: "" }), /Python.*Pillow/);
+});
+
+test("pre-commit checks the staged workflow after validating packages", t => {
+  const { cwd, git, run } = fixture(t);
+  const workflow = join(cwd, ".github/workflows/example.yml");
+  const yaml = `name: Example
+on: pull_request_target
+permissions: {}
+jobs:
+  example:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+`;
+  writeFileSync(workflow, yaml);
+  git("add", ".");
+  writeFileSync(workflow, yaml.replace("pull_request_target", "push"));
+  const result = run(".githooks/pre-commit", []);
+  assert.match(result.stdout, /^Privacy and package checks passed/);
+  if (process.env.CI === "true" && result.status === 127) {
+    assert.match(result.stderr, /pre-commit: zizmor not found/);
+  } else {
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout + result.stderr, /dangerous-triggers/);
+  }
 });

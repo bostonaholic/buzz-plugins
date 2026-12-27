@@ -363,10 +363,11 @@ def check_tools(root):
     for path in hooks.glob("*.mjs"):
         result = subprocess.run(["node", "--check", path], text=True, capture_output=True)
         require(result.returncode == 0, f"invalid {path.name}: {result.stderr.strip()}")
-    for path in [root / "scripts/validate.sh", root / ".githooks/pre-commit", root / ".githooks/pre-push"]:
-        if path.parent.name == ".githooks":
-            require(path.is_file() and os.access(path, os.X_OK), f"chmod +x .githooks/{path.name}")
-        require(subprocess.run(["sh", "-n", path]).returncode == 0, f"invalid {path.name}")
+    for name in ["scripts/validate.sh", "scripts/check-zizmor.sh", ".githooks/pre-commit", ".githooks/pre-push"]:
+        path = root / name
+        if name != "scripts/validate.sh":
+            require(path.is_file() and os.access(path, os.X_OK), f"chmod +x {name}")
+        require(subprocess.run(["sh", "-n", path]).returncode == 0, f"invalid {name}")
 
 
 def check_file(root, name):
@@ -456,8 +457,8 @@ def main():
     else:
         files = git("ls-files", "-co", "--exclude-standard", "-z")
         count = check_files(ROOT, files.decode().split("\0")[:-1])
-    if not args.staged and not args.pre_push:
-        subprocess.run([ROOT / "scripts/check-zizmor.sh"], cwd=ROOT, check=True)
+        if not args.pre_push:
+            subprocess.run([ROOT / "scripts/check-zizmor.sh"], cwd=ROOT, check=True, stdout=sys.stderr)
     check_history(sorted(outgoing))
     print(f"Privacy and package checks passed ({count} plugins)")
 
