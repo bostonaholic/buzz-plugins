@@ -1,0 +1,45 @@
+name: Semgrep
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "37 9 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: semgrep-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  semgrep:
+    name: Semgrep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Reject findings and incomplete scans
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/semgrep.json"
+          status=0
+          docker run --rm -v "$PWD:/src:ro" -w /src \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/src \
+            semgrep/semgrep:1.186.0@sha256:6e1b04340e60e910fbb4ddbf3c857ab0918f064417ad5ac530014ccb3cf8c8f1 \
+            semgrep scan --error --strict --metrics=off --disable-version-check --json \
+            --config p/python --config p/javascript --config p/typescript \
+            --config p/github-actions --config p/secrets . > "$report" || status=$?
+          # Report locations without printing source lines or secret values.
+          jq -c '.results[] | {path, line: .start.line, check_id}' "$report"
+          jq -c '.errors[] | {path, type}' "$report"
+          jq -se 'length == 1 and (.[0] | .results == [] and .errors == [] and
+            (.paths.scanned | type == "array" and length > 0))' "$report"
+          exit "$status"

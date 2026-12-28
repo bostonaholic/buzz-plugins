@@ -22,8 +22,9 @@ jobs:
       - name: Limit changed files to 5,000 estimated tokens
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-        shell: python
+        shell: bash
         run: |
+          python3 - <<'PYTHON'
           import os
           import subprocess
 
@@ -58,3 +59,4 @@ jobs:
               print(f"{path!r} exceeds the text budget at {size} bytes")
               failed = True
           raise SystemExit(failed)
+          PYTHON
