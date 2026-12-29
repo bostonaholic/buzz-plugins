@@ -45,7 +45,7 @@ const editor = document.querySelector("textarea"), popup = document.querySelecto
 const publisher = createRoot(document.querySelector("#publisher"));
 const card = createRoot(document.querySelector("#card"));
 const host = window.fixture = {
-  calls: [], reloads: new Set(), skills, fail: false,
+  publications: [], calls: [], reloads: new Set(), skills, fail: false,
   scan: async () => host.fail ? null : JSON.stringify({ skills: host.skills }),
 };
 let provider, settings, active, cleanup;
@@ -84,6 +84,7 @@ function render() {
   const query = provider?.match({ text: editor.value, start: editor.selectionStart });
   if (!query) return publisher.render(null);
   function publish(result) {
+    host.publications.push(result);
     active = { result, query };
     const nodes = [];
     if (result.status) {
@@ -93,7 +94,7 @@ function render() {
     }
     const title = document.createElement("strong");
     title.textContent = provider.title;
-    nodes.push(title);
+    if (result.items.length) nodes.push(title);
     for (const row of result.items) {
       const button = document.createElement("button"), detail = document.createElement("small");
       button.textContent = row.label;
@@ -113,7 +114,7 @@ function render() {
       if (active?.result === result) { active = undefined; popup.replaceChildren(); }
     };
   }
-  publisher.render(h(provider.component, { query, publish }));
+  publisher.render(h(provider.component, { key: editor.value, query, publish }));
 }
 editor.oninput = render;
 editor.onkeydown = event => {

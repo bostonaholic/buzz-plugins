@@ -32,8 +32,9 @@ Use absolute paths, `~/` paths or `$CODEX_HOME/skills`. The last uses
 `~/.codex` when the environment variable is missing or relative.
 Preview skills shows the current results. Opening Settings or typing a query
 uses the in-memory list for up to 60 seconds. **Refresh now**, reloading Buzz
-or changing settings invalidates it. If scanning fails, check that Buzz
-can run Python 3 and read the folders, then choose Retry.
+or changing settings invalidates it. Cached suggestions stay visible during
+automatic refresh. If scanning fails, check that Buzz can run Python 3,
+then choose Retry. Typing more characters does not retry a failed scan.
 
 ## Access and limits
 
@@ -42,7 +43,7 @@ script. It receives only the folder list as JSON on standard input, up to
 16 folders and 8 KiB. It follows symlinks and examines up to 4,096 immediate
 entries per folder. It reads up to 16 KiB of each child’s `SKILL.md` for
 a leading frontmatter block with a name and optional description. It skips
-missing folders and unnamed files. Only single-word command names of up
+missing or inaccessible folders and unnamed files. Only single-word command names of up
 to 159 characters appear. Results stop at 512 skills or 256 KiB of JSON.
 
 The command does not execute skill contents, write files or use the network.

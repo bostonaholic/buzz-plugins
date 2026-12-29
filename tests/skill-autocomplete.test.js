@@ -279,3 +279,91 @@ test("a conflicting write between rendering and saving leaves the new store unto
   await p.getByRole("alert").waitFor();
   assert.equal(await p.evaluate(k => localStorage.getItem(k), key), "{");
 });
+
+test("scanner skips denied and non-directory roots without losing readable skills", t => {
+  const { home, create, run } = scanner(t);
+  mkdirSync(join(home, ".locked"), { mode: 0 });
+  create(".good/one", "---\nname: found\n---");
+  const roots = ["~/.locked", "~/.good/one/SKILL.md", "~/.good"];
+  assert.deepEqual(run(roots).skills.map(skill => skill.name), ["found"]);
+});
+
+test("scanner removes only outer quotes or the block header", t => {
+  const { create, run } = scanner(t);
+  const values = [
+    [`'Say "hello"'`, 'Say "hello"'],
+    [`"Here's 'one'"`, "Here's 'one'"],
+    ["- run tests", "- run tests"],
+    ["+1 helper", "+1 helper"],
+    ["|2\n  Two spaces", "Two spaces"],
+    [">+\n  A\n  B", "A B"],
+    ['">plain"', ">plain"],
+  ];
+  values.forEach(([value], i) => create(".quotes/" + i, "---\nname: 'item" + i + "'\ndescription: " + value + "\n---"));
+  assert.deepEqual(run(["~/.quotes"]).skills.map(s => s.description), values.map(pair => pair[1]));
+});
+
+test("failed scans stay paused across query remounts until Retry", async t => {
+  const p = await setup(t), editor = p.locator("textarea");
+  await p.evaluate(() => { fixture.fail = true; });
+  await editor.fill("/");
+  const retry = p.getByRole("button", { name: "Retry" });
+  await retry.waitFor();
+  for (const key of "abcd") {
+    await editor.press(key);
+    await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await retry.waitFor();
+  }
+  assert.equal(await p.evaluate(() => fixture.calls.length), 1);
+  await p.evaluate(() => { fixture.fail = false; });
+  await retry.click();
+  await p.locator("#popup").waitFor({ state: "hidden" });
+  assert.equal(await p.evaluate(() => fixture.calls.length), 2);
+});
+
+test("supplement holds auto-selection from mount and retains rows during refresh", async t => {
+  const p = await setup(t), editor = p.locator("textarea");
+  const now = Date.now();
+  await p.clock.setFixedTime(now);
+  await p.evaluate(() => { fixture.scan = () => new Promise(resolve => { fixture.finish = resolve; }); });
+  await editor.fill("/");
+  await p.waitForFunction(() => fixture.finish);
+  assert.deepEqual(await p.evaluate(() => fixture.publications[0]), { items: [], holdAutoSelect: true });
+  assert.equal(await p.locator("#popup").isVisible(), false);
+  await p.evaluate(() => {
+    fixture.finish(JSON.stringify({ skills: fixture.skills }));
+    fixture.finish = null;
+  });
+  await p.locator("#popup button").first().waitFor();
+  await p.clock.setFixedTime(now + 60000);
+  await editor.fill("/dr");
+  await p.waitForFunction(() => fixture.finish);
+  assert.equal(await p.evaluate(() => fixture.publications.at(-1).holdAutoSelect), true);
+  assert.match(await p.locator("#popup button").textContent(), /^draft/);
+  await p.evaluate(() => fixture.finish(JSON.stringify({ skills: [] })));
+  await p.locator("#popup").waitFor({ state: "hidden" });
+});
+
+test("fallback styles leave nested Buzz controls alone", async t => {
+  const p = await setup(t);
+  await p.locator("#settings").click();
+  const card = p.locator(".skill-autocomplete");
+  await card.waitFor();
+  const styles = await card.evaluate(section => {
+    const control = document.createElement("div");
+    control.setAttribute("data-buzz-ui", "");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.disabled = true;
+    control.append(input);
+    const measure = () => {
+      const { padding, borderRadius, opacity } = getComputedStyle(input);
+      return { padding, borderRadius, opacity };
+    };
+    document.body.append(control);
+    const outside = measure();
+    section.append(control);
+    return [outside, measure()];
+  });
+  assert.deepEqual(styles[0], styles[1]);
+});

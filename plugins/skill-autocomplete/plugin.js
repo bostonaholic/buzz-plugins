@@ -106,8 +106,11 @@ export function apply(ctx) {
     reset();
     return true;
   }
+  function fresh(snapshot) {
+    return snapshot.time !== undefined && Date.now() - snapshot.time < 60000;
+  }
   function scan() {
-    if (disposed || !state.settings?.enabled || pending || Date.now() - state.time < 60000) return;
+    if (disposed || !state.settings?.enabled || pending || state.error || fresh(state)) return;
     const { folders } = state.settings;
     const task = Promise.resolve().then(() => {
       if (pending === task) return ctx.host.runCommand("scan-skills", JSON.stringify(folders));
@@ -119,7 +122,7 @@ export function apply(ctx) {
       update({ ...state, ...result, loading: false });
     });
     pending = task;
-    update({ ...state, loading: true, error: undefined, skills: undefined });
+    update({ ...state, loading: true });
   }
   function refresh() {
     reset();
@@ -147,13 +150,16 @@ export function apply(ctx) {
   });
 
   function Completion({ query, publish }) {
-    const { settings, skills, error } = useListing(query.query);
+    const snapshot = useListing(query.query);
+    const { settings, skills, error } = snapshot;
+    // Buzz checks the supplement before the first passive scan effect runs.
+    const holdAutoSelect = !error && (snapshot.loading || !fresh(snapshot));
     React.useLayoutEffect(() => {
       if (!settings?.enabled || disposed) return;
       const items = suggestions(skills ?? [], query.query, settings.prefix);
-      if (!items.length && !error) return;
-      return publish(error ? { items, status: error, retry: refresh } : { items }) || undefined;
-    }, [settings, skills, error, query.query, publish]);
+      if (!items.length && !error && !holdAutoSelect) return;
+      return publish(error ? { items, status: error, retry: refresh } : { items, holdAutoSelect }) || undefined;
+    }, [settings, skills, error, holdAutoSelect, query.query, publish]);
     return null;
   }
   const provider = {
@@ -222,11 +228,11 @@ const styles = `
 .skill-autocomplete>div{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .skill-autocomplete>div:first-of-type{justify-content:space-between}
 .skill-autocomplete code,.skill-autocomplete span[role=status],.skill-autocomplete input[type=text]{flex:1 1 12em;min-width:0}
-.skill-autocomplete :is(button,input,select):not([data-buzz-ui]){
+.skill-autocomplete :is(button,input,select):not(:where([data-buzz-ui], [data-buzz-ui] *)){
   font:inherit;color:inherit;background:var(--fill-subtle,transparent);
   border:1px solid var(--border-standard,currentColor);padding:5px 8px;border-radius:6px}
-.skill-autocomplete :disabled{opacity:.55}
-.skill-autocomplete :is(summary,button:enabled){cursor:pointer}
+.skill-autocomplete :disabled:not(:where([data-buzz-ui], [data-buzz-ui] *)){opacity:.55}
+.skill-autocomplete :is(summary,button:enabled):not(:where([data-buzz-ui], [data-buzz-ui] *)){cursor:pointer}
 .skill-autocomplete [role=alert]{color:var(--text-danger,inherit)}
 .skill-autocomplete details{max-height:15em;overflow:auto}
 `;
