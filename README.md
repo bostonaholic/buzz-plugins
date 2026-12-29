@@ -9,6 +9,8 @@ Each folder under `plugins/` is a standalone package. No build is required.
 device and links back to the original messages.
 [Shared To-Do List](plugins/todo-list/) lets agents request your review with a title and a message link.
 
+[Skill Autocomplete](plugins/skill-autocomplete/) suggests local skills when you type `/` in the composer.
+
 To try a local package, open Settings → Plugins → Manage plugins → Add →
 Browse. Choose the folder containing `manifest.json` and `plugin.js`.
 Review its code and permissions before enabling it. Plugins run in the app

@@ -1,0 +1,31 @@
+{
+  "id": "bostonaholic.skill-autocomplete",
+  "name": "Skill Autocomplete",
+  "description": "Suggest local skills when you type / in the composer.",
+  "apiVersion": 1,
+  "minBuzzVersion": "1.0.19",
+  "discovery": {
+    "category": "productivity",
+    "tags": [
+      "skills",
+      "composer",
+      "slash-commands",
+      "agents"
+    ]
+  },
+  "host": {
+    "commands": [
+      {
+        "id": "scan-skills",
+        "program": "python3",
+        "args": [
+          "-I",
+          "-c",
+          "import os,re,json,itertools\np=os.path\nr=json.load(open(0))\nassert type(r)==list and len(r)<17\ns={}\nj=json.dumps\nz=262100\nc=os.getenv('CODEX_HOME','')\nfor a in r:\n assert a.startswith(('/','~/','$CODEX_HOME/')) and a.isprintable()\n b=p.expanduser((c if c[:1]=='/' else '~/.codex')+a[11:] if a[0]=='$' else a)\n if not p.isdir(b):continue\n for e in itertools.islice(os.scandir(b),4096):\n  if len(s)>511 or z<0:break\n  f=e.path+'/SKILL.md'\n  if not p.isfile(f):continue\n  try:t=open(f,'rb').read(16384).decode('utf8','replace')\n  except:continue\n  h=re.split('(?m)^---[ \\t]*\\r?$',t)\n  if h[0] or len(h)<3:continue\n  d=dict(re.findall('(?m)^(name|description):[ \\t]*([>|].*(?:\\n[ \\t].*)*|.*)',h[1]))\n  n=d.get('name','').strip(\" '\\\"\\r\")\n  if n and n not in s:\n   x=dict(name=n,description=' '.join(d.get('description','').lstrip('>|+-').strip(\" '\\\"\\r\").split()),source=a if a[0]==\"~\" else p.basename(b.rstrip('/')))\n   z-=len(j(x))+2\n   if z>=0:s[n]=x\nprint(j(dict(skills=[s[k] for k in sorted(s)],truncated=len(s)>511 or z<0)))"
+        ],
+        "maxInputBytes": 8192,
+        "maxOutputBytes": 262144
+      }
+    ]
+  }
+}
