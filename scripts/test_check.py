@@ -256,6 +256,45 @@ class Checks(unittest.TestCase):
             with patch.dict(os.environ, {"GITHUB_REF": ref}), self.assertRaisesRegex(ValueError, "noreply"):
                 run(parents, merge)
 
+    @patch.dict(os.environ, {"GITHUB_REF": ""})
+    @patch("check.subprocess.check_output")
+    def test_dependabot_signoff(self, log):
+        bot = b"49699333+dependabot[bot]@" + b"users.noreply.github.com"
+        github = b"noreply@" + b"github.com"
+        public = b"123+reader@" + b"users.noreply.github.com"
+        support = b"support@" + b"github.com"
+        trailer = b"Signed-off-by: dependabot[bot] <" + support + b">"
+        private = b"user@" + b"example.org"
+
+        def entry(author=b"dependabot[bot]", email=bot, committer=b"GitHub", address=github, message=b"bump"):
+            return b"\0".join([b"d"*40, author, email, committer, address, message, b""])
+
+        for message in [b"bump\n\n" + trailer + b"\n",
+                        b"bump\r\n\r\n" + trailer + b"\r\n",
+                        trailer]:
+            log.return_value = entry(message=message)
+            with self.subTest(message=message):
+                check_history()
+
+        for kwargs in [dict(email=public), dict(address=public)]:
+            log.return_value = entry(message=b"bump\n\n" + trailer + b"\n", **kwargs)
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, "private data in commit message"):
+                check_history()
+
+        for message in [b"bump " + support,
+                        b"bump\n\n" + trailer + b" extra\n",
+                        b"bump\n\n  " + trailer + b"\n",
+                        b"bump\n\n" + trailer + b"\ncontact " + support,
+                        b"bump\n\n" + trailer + b"\n" + private]:
+            log.return_value = entry(message=message)
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, "private data in commit message"):
+                check_history()
+
+        for field in ["author", "committer"]:
+            log.return_value = entry(**{field: trailer})
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, f"private data in commit {field}"):
+                check_history()
+
     def test_repo_hooks_and_mirrors(self):
         source = Path(__file__).resolve().parents[1]
         with TemporaryDirectory() as tmp:

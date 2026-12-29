@@ -15,7 +15,7 @@ function fixture(t) {
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   for (const name of [
     ".gitignore", ".github/workflows", ".agents/skills", ".claude/hooks", ".claude/settings.json", ".claude/skills",
-    ".githooks", "scripts/validate.sh", "scripts/check-zizmor.sh", "scripts/check.py", "scripts/module.mjs", plugin,
+    ".githooks", "scripts/validate.sh", "scripts/check-zizmor.sh", "scripts/check.py", "scripts/history_check.py", "scripts/module.mjs", plugin,
     "node_modules/acorn", "node_modules/acorn-walk",
   ]) cpSync(join(root, name), join(cwd, name), { recursive: true });
 
